@@ -1,0 +1,167 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AccountSlot {
+  A
+  B
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  CHANNEL_UNINITIALIZED
+  REVOKED
+  ERROR
+}
+
+enum MigrationJobStatus {
+  QUEUED
+  RUNNING
+  PAUSED_RATE_LIMIT
+  PAUSED_QUOTA
+  COMPLETED
+  CANCELLED
+}
+
+enum MigrationItemAction {
+  MOVE      // Subscribe on target, then unsubscribe from source
+  COPY_ONLY // Subscribe on target only
+}
+
+enum MigrationItemStatus {
+  PENDING
+  SUBSCRIBING_TARGET
+  TARGET_SUBSCRIBED
+  UNSUBSCRIBING_SOURCE
+  COMPLETED
+  PAUSED_RATE_LIMIT
+  FAILED
+}
+
+model Workspace {
+  id            String   @id @default(cuid())
+  sessionHash   String   @unique // SHA-256 hash of opaque cookie token
+  createdAt     DateTime @default(now())
+  lastActiveAt  DateTime @default(now())
+
+  accounts      AccountConnection[]
+  subscriptions WorkspaceSubscription[]
+  migrationJobs MigrationJob[]
+
+  @@index([lastActiveAt]) // Critical index for 72h inactivity sweeper
+}
+
+model AccountConnection {
+  id                    String           @id @default(cuid())
+  workspaceId           String
+  slot                  AccountSlot
+  status                ConnectionStatus @default(CONNECTED)
+
+  // Populated via channels.list(mine=true) — NO email/profile scope required
+  ytChannelId           String?
+  ytChannelTitle        String?
+  ytChannelHandle       String?
+  ytChannelAvatarUrl    String?
+
+  // AES-256-GCM encrypted payload: "<iv_b64>:<authTag_b64>:<ciphertext_b64>"
+  encryptedAccessToken  String
+  encryptedRefreshToken String
+  encryptionKeyVersion  Int              @default(1)
+  tokenExpiresAt        DateTime
+
+  // Per-account 75 subs/day safety tracker (capped at 70/24h)
+  dailyInsertCount      Int              @default(0)
+  dailyInsertWindowAt   DateTime         @default(now())
+
+  connectedAt           DateTime         @default(now())
+  updatedAt             DateTime         @updatedAt
+
+  workspace             Workspace        @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, slot])
+}
+
+// Global, non-PII public channel cache (shared across all users, 24h TTL)
+model ChannelCache {
+  ytChannelId       String   @id
+  title             String
+  avatarUrl         String?
+  description       String?
+
+  // Array of up to 15 recent videos: [{ videoId, title, description, publishedAt, thumbnailUrl, url }]
+  recentVideosJson  Json
+  rssFetchedAt      DateTime
+
+  // Pass-1 AI baseline output (reused across workspaces)
+  rawCategory       String?
+  subTags           String[] @default([])
+  aiRationale       String?
+  aiConfidence      String?  // "high" | "medium" | "low"
+  aiClassifiedAt    DateTime?
+
+  updatedAt         DateTime @updatedAt
+
+  @@index([rssFetchedAt])
+}
+
+model WorkspaceSubscription {
+  id                  String      @id @default(cuid())
+  workspaceId         String
+  slot                AccountSlot // Which account currently owns this subscription
+  ytChannelId         String
+  ytSubscriptionId    String      // REQUIRED for YouTube subscriptions.delete
+  channelTitle        String
+  channelAvatarUrl    String?
+
+  // Pass-2 normalized folder label specific to this workspace
+  folderName          String      @default("Uncategorized")
+  aiRationale         String?
+  aiConfidence        String?     // "high" | "medium" | "low"
+
+  workspace           Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, slot, ytChannelId])
+  @@index([workspaceId, folderName])
+}
+
+model MigrationJob {
+  id               String             @id @default(cuid())
+  workspaceId      String
+  status           MigrationJobStatus @default(QUEUED)
+  totalItems       Int
+  completedItems   Int                @default(0)
+  failedItems      Int                @default(0)
+  pauseReason      String?
+  resumeAfter      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  workspace        Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  items            MigrationItem[]
+
+  @@index([workspaceId, status])
+}
+
+model MigrationItem {
+  id                     String              @id @default(cuid())
+  jobId                  String
+  ytChannelId            String
+  channelTitle           String
+  sourceSlot             AccountSlot
+  targetSlot             AccountSlot
+  sourceSubscriptionId   String?             // Used for Step 2 (DELETE on source)
+  action                 MigrationItemAction @default(MOVE)
+  status                 MigrationItemStatus @default(PENDING)
+  lastError              String?
+  attempts               Int                 @default(0)
+  updatedAt              DateTime            @updatedAt
+
+  job                    MigrationJob        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, status])
+}
