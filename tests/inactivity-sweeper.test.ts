@@ -11,6 +11,7 @@ const mockPrisma = vi.hoisted(() => ({
   },
   migrationJob: {
     updateMany: vi.fn(),
+    findMany: vi.fn().mockResolvedValue([]),
   },
 }));
 
@@ -26,9 +27,9 @@ vi.mock("@/server/db/prisma", () => ({ prisma: mockPrisma }));
 vi.mock("@/server/services/oauth.service", () => ({ oauthService: mockOAuth }));
 vi.mock("@/server/services/crypto.service", () => ({ cryptoService: mockCrypto }));
 vi.mock("@/server/queue/queues", () => ({
-  getIngestQueue: () => ({ getJobs: vi.fn().mockResolvedValue([]) }),
-  getMigrationQueue: () => ({ getJobs: vi.fn().mockResolvedValue([]) }),
-  getSweeperQueue: vi.fn(),
+  cancelBossJob: vi.fn(),
+  QUEUES: { migration: "migration" },
+  enqueueTokenRevoke: vi.fn(),
 }));
 
 import { sweepExpiredWorkspaces } from "@/server/workers/inactivity-sweeper.worker";
@@ -56,9 +57,11 @@ describe("InactivitySweeperWorker (72-Hour Auto-Revocation)", () => {
     const wiped = await sweepExpiredWorkspaces(new Date());
 
     expect(wiped).toBe(1);
-    expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledTimes(2);
+    expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledTimes(4);
     expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledWith("decrypted:enc_ref_a");
+    expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledWith("decrypted:enc_acc_a");
     expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledWith("decrypted:enc_ref_b");
+    expect(mockOAuth.revokeGoogleToken).toHaveBeenCalledWith("decrypted:enc_acc_b");
     expect(mockPrisma.workspace.delete).toHaveBeenCalledWith({ where: { id: "ws_expired" } });
   });
 });

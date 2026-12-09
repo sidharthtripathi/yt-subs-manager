@@ -11,11 +11,14 @@ export const IngestRequestSchema = z.object({
   forceRefresh: z.boolean().optional().default(false),
 });
 
+export const MigrationActionSchema = z.enum(["MOVE", "COPY_ONLY", "UNSUBSCRIBE_ONLY"]);
+export type MigrationAction = z.infer<typeof MigrationActionSchema>;
+
 export const MigrationMoveSchema = z.object({
   ytChannelId: z.string().min(1),
   fromSlot: SlotSchema,
   toSlot: SlotSchema,
-  action: z.enum(["MOVE", "COPY_ONLY"]).default("MOVE"),
+  action: MigrationActionSchema.default("MOVE"),
 });
 
 export const CreateMigrationRequestSchema = z.object({
@@ -57,6 +60,7 @@ export const Pass2MappingOutputSchema = z.array(
 export interface AccountSummaryDTO {
   slot: Slot;
   status: "CONNECTED" | "CHANNEL_UNINITIALIZED" | "REVOKED" | "ERROR";
+  tokenStatus: "VALID" | "REVOKED" | "MISSING_REFRESH";
   ytChannelId: string | null;
   ytChannelTitle: string | null;
   ytChannelHandle: string | null;
@@ -76,6 +80,7 @@ export interface ChannelNodeDTO {
   recentVideos: VideoPreview[];
   ownedByA: boolean;
   ownedByB: boolean;
+  rssFailed?: boolean;
   subIdA?: string;
   subIdB?: string;
 }
@@ -87,15 +92,24 @@ export interface IngestProgressEvent {
   totalChannels?: number;
   processedChannels?: number;
   folderCount?: number;
+  degradedReasons?: string[];
 }
 
 export interface MigrationProgressEvent {
   jobId: string;
-  status: "QUEUED" | "RUNNING" | "PAUSED_RATE_LIMIT" | "PAUSED_QUOTA" | "COMPLETED" | "CANCELLED";
+  status:
+    | "QUEUED"
+    | "RUNNING"
+    | "PAUSED_QUOTA"
+    | "PAUSED_AUTH"
+    | "COMPLETED"
+    | "CANCELLED"
+    | "FAILED";
   totalItems: number;
   completedItems: number;
   failedItems: number;
   pauseReason?: string | null;
+  pauseCode?: "PROJECT_QUOTA" | "ACCOUNT_CAP" | "AUTH_EXPIRED" | null;
   resumeAfter?: string | null;
   currentChannelTitle?: string;
 }

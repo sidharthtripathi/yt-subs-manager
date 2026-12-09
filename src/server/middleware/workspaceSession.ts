@@ -8,6 +8,10 @@ import { UnauthorizedError } from "@/lib/errors";
 export const WORKSPACE_COOKIE_NAME = "subsplit_sid";
 const INACTIVITY_HOURS_DEFAULT = 72;
 
+export function signSessionCookie(rawToken: string): string {
+  return signToken(rawToken);
+}
+
 function signToken(rawToken: string): string {
   const secret = getEnv().SESSION_SIGNING_SECRET;
   const sig = crypto.createHmac("sha256", secret).update(rawToken).digest("base64url");
@@ -50,6 +54,7 @@ export function computeExpiresAt(lastActiveAt: Date): Date {
 export async function getOrCreateWorkspaceSession(): Promise<{
   workspace: Workspace;
   cookieValue: string;
+  rawToken: string;
   isNew: boolean;
 }> {
   const cookieStore = await cookies();
@@ -65,19 +70,25 @@ export async function getOrCreateWorkspaceSession(): Promise<{
           where: { id: workspace.id },
           data: { lastActiveAt: new Date() },
         });
-        return { workspace: updated, cookieValue: existingCookie, isNew: false };
+        return { workspace: updated, cookieValue: existingCookie, rawToken, isNew: false };
       }
     }
   }
 
   const rawToken = crypto.randomBytes(32).toString("base64url");
   const sessionHash = hashSessionToken(rawToken);
+  const hardExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   const workspace = await prisma.workspace.create({
-    data: { sessionHash },
+    data: {
+      sessionHash,
+      magicTokenHash: sessionHash,
+      hardExpiresAt,
+      plan: getEnv().AUTH_MODE === "byok" ? "BYOK" : "FREE",
+    },
   });
   const cookieValue = signToken(rawToken);
 
-  return { workspace, cookieValue, isNew: true };
+  return { workspace, cookieValue, rawToken, isNew: true };
 }
 
 export async function requireWorkspaceSession(): Promise<Workspace> {
@@ -106,7 +117,7 @@ export async function requireWorkspaceSession(): Promise<Workspace> {
   return updated;
 }
 
-export function buildSessionCookieOptions(maxAgeSeconds = 72 * 60 * 60) {
+export function buildSessionCookieOptions(maxAgeSeconds = 30 * 24 * 60 * 60) {
   return {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",

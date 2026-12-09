@@ -5,6 +5,7 @@ import {
   SubscriptionNotFoundError,
   UnrecoverableYouTubeError,
 } from "@/lib/errors";
+import { nextPacificQuotaResume } from "@/server/services/pacific-time";
 
 export interface YouTubeChannelProfile {
   ytChannelId: string;
@@ -29,36 +30,9 @@ interface GoogleApiErrorPayload {
   };
 }
 
-export function nextMidnightPacificTime(): Date {
-  const now = new Date();
-  // Format current date in America/Los_Angeles to compute next PT midnight accurately
-  const ptParts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Los_Angeles",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-
-  const year = Number(ptParts.find((p) => p.type === "year")?.value);
-  const month = Number(ptParts.find((p) => p.type === "month")?.value);
-  const day = Number(ptParts.find((p) => p.type === "day")?.value);
-
-  // Midnight PT tomorrow: approximate via UTC offset for America/Los_Angeles
-  const utcMidnightTomorrow = Date.UTC(year, month - 1, day + 1, 8, 0, 0);
-  const candidate = new Date(utcMidnightTomorrow);
-  // Check if DST (PDT = UTC-7 vs PST = UTC-8)
-  const hourInPt = Number(
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/Los_Angeles",
-      hour: "2-digit",
-      hour12: false,
-    }).format(candidate)
-  );
-  if (hourInPt === 1) {
-    // Currently PDT (UTC-7), shift back 1 hour
-    return new Date(utcMidnightTomorrow - 60 * 60 * 1000);
-  }
-  return candidate;
+/** Next 00:05 America/Los_Angeles, when the YouTube daily quota window reopens. */
+export function nextMidnightPacificTime(from = new Date()): Date {
+  return nextPacificQuotaResume(from);
 }
 
 async function parseYouTubeError(res: Response): Promise<{
@@ -233,6 +207,34 @@ export class YouTubeService {
     }
 
     throw new UnrecoverableYouTubeError(message);
+  }
+
+  async findSubscriptionForChannel(
+    accessToken: string,
+    ytChannelId: string
+  ): Promise<{ ytSubscriptionId: string } | null> {
+    const params = new URLSearchParams({
+      part: "id",
+      mine: "true",
+      forChannelId: ytChannelId,
+      maxResults: "1",
+    });
+    const res = await fetch(`${this.baseUrl}/subscriptions?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (res.status === 401) {
+      throw new AccountRevokedError();
+    }
+    if (!res.ok) {
+      const { reason, message } = await parseYouTubeError(res);
+      if (reason === "quotaExceeded" || reason === "dailyLimitExceeded") {
+        throw new QuotaExceededError(nextMidnightPacificTime(), message);
+      }
+      throw new UnrecoverableYouTubeError(message);
+    }
+    const data = (await res.json()) as { items?: Array<{ id?: string }> };
+    const id = data.items?.[0]?.id;
+    return id ? { ytSubscriptionId: id } : null;
   }
 
   async deleteSubscription(accessToken: string, ytSubscriptionId: string): Promise<void> {

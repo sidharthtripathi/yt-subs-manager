@@ -3,16 +3,14 @@ import { z } from "zod";
 export const AiProviderSchema = z.enum([
   "gemini",
   "gemini-decisions",
-  "openai",
-  "cloudflare",
+  "openai-compatible",
 ]);
 export type AiProvider = z.infer<typeof AiProviderSchema>;
 
 export const DEFAULT_AI_MODELS: Record<AiProvider, string> = {
   gemini: "gemini-2.5-flash-lite",
   "gemini-decisions": "gemini-decision-1",
-  openai: "gpt-5-nano",
-  cloudflare: "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+  "openai-compatible": "gpt-5.4-nano",
 };
 
 const envSchema = z
@@ -28,7 +26,6 @@ const envSchema = z
       .regex(/^[a-fA-F0-9]{64}$/, "TOKEN_ENCRYPTION_KEY must be a 64-character hex string"),
 
     DATABASE_URL: z.string().min(1),
-    REDIS_URL: z.string().min(1).default("redis://localhost:6379"),
 
     AUTH_MODE: z.enum(["hosted", "byok"]).default("hosted"),
     GOOGLE_CLIENT_ID: z.string().min(1),
@@ -38,19 +35,24 @@ const envSchema = z
     YOUTUBE_DAILY_PROJECT_QUOTA: z.coerce.number().int().positive().default(10000),
     YOUTUBE_ACCOUNT_DAILY_INSERT_CAP: z.coerce.number().int().min(1).max(75).default(70),
     INACTIVITY_REVOKE_HOURS: z.coerce.number().positive().default(72),
+    FREE_CHANNEL_LIMIT: z.coerce.number().int().positive().default(50),
 
-    // Pluggable AI Categorization
     AI_PROVIDER: AiProviderSchema.default("gemini"),
     AI_MODEL: z.string().optional(),
     AI_BASE_URL: z.string().url().optional(),
+    AI_API_KEY: z.string().optional(),
 
     GEMINI_API_KEY: z.string().optional(),
-    GEMINI_MODEL: z.string().optional(), // Legacy alias for AI_MODEL when AI_PROVIDER=gemini
+    GEMINI_MODEL: z.string().optional(),
 
     OPENAI_API_KEY: z.string().optional(),
 
-    CLOUDFLARE_ACCOUNT_ID: z.string().optional(),
-    CLOUDFLARE_API_TOKEN: z.string().optional(),
+    STRIPE_SECRET_KEY: z.string().optional(),
+    STRIPE_PRICE_ID: z.string().optional(),
+    STRIPE_WEBHOOK_SECRET: z.string().optional(),
+    BILLING_WEBHOOK_SECRET: z.string().optional(),
+    RESEND_API_KEY: z.string().optional(),
+    NOTIFY_FROM_EMAIL: z.string().email().optional(),
   })
   .superRefine((data, ctx) => {
     if (
@@ -63,22 +65,11 @@ const envSchema = z
         message: `GEMINI_API_KEY is required when AI_PROVIDER=${data.AI_PROVIDER}`,
       });
     }
-    if (data.AI_PROVIDER === "openai" && !data.OPENAI_API_KEY) {
+    if (data.AI_PROVIDER === "openai-compatible" && !data.AI_API_KEY && !data.OPENAI_API_KEY) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ["OPENAI_API_KEY"],
-        message: "OPENAI_API_KEY is required when AI_PROVIDER=openai",
-      });
-    }
-    if (
-      data.AI_PROVIDER === "cloudflare" &&
-      (!data.CLOUDFLARE_ACCOUNT_ID || !data.CLOUDFLARE_API_TOKEN)
-    ) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["CLOUDFLARE_API_TOKEN"],
-        message:
-          "CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required when AI_PROVIDER=cloudflare",
+        path: ["AI_API_KEY"],
+        message: "AI_API_KEY or OPENAI_API_KEY is required when AI_PROVIDER=openai-compatible",
       });
     }
   });
@@ -93,6 +84,10 @@ export function resolveAiModel(env: Env): string {
     return env.GEMINI_MODEL.trim();
   }
   return DEFAULT_AI_MODELS[env.AI_PROVIDER];
+}
+
+export function resolveOpenAiApiKey(env: Env): string {
+  return env.AI_API_KEY || env.OPENAI_API_KEY || "";
 }
 
 let cachedEnv: Env | null = null;

@@ -1,16 +1,24 @@
-import { Worker } from "bullmq";
 import { prisma } from "@/server/db/prisma";
 import { getEnv } from "@/lib/env";
-import { createRedisConnection } from "@/server/queue/redis";
-import { getSweeperQueue, type SweeperJobData } from "@/server/queue/queues";
 import { cleanupService } from "@/server/services/cleanup.service";
+import { QUEUES } from "@/server/queue/boss";
+
+const ACTIVE = ["QUEUED", "RUNNING", "PAUSED_QUOTA", "PAUSED_AUTH"] as const;
 
 export async function sweepExpiredWorkspaces(now = new Date()): Promise<number> {
   const hours = getEnv().INACTIVITY_REVOKE_HOURS;
   const cutoff = new Date(now.getTime() - hours * 60 * 60 * 1000);
 
   const expiredWorkspaces = await prisma.workspace.findMany({
-    where: { lastActiveAt: { lt: cutoff } },
+    where: {
+      OR: [
+        { hardExpiresAt: { lt: now } },
+        {
+          lastActiveAt: { lt: cutoff },
+          migrationJobs: { none: { status: { in: [...ACTIVE] } } },
+        },
+      ],
+    },
     select: { id: true },
     take: 200,
   });
@@ -28,33 +36,15 @@ export async function sweepExpiredWorkspaces(now = new Date()): Promise<number> 
   return wipedCount;
 }
 
-export async function startInactivitySweeperWorker(): Promise<Worker<SweeperJobData>> {
-  const queue = getSweeperQueue();
-  await queue.upsertJobScheduler(
-    "inactivity-sweeper-cron",
-    { pattern: "*/15 * * * *" },
-    {
-      name: "sweep-72h-inactive",
-      data: { triggeredAt: new Date().toISOString() },
-      opts: {
-        removeOnComplete: 20,
-        removeOnFail: 20,
-      },
+export async function startInactivitySweeper(boss: {
+  work: (name: string, handler: () => Promise<void>) => Promise<string>;
+  schedule: (name: string, cron: string, data: object) => Promise<void>;
+}): Promise<void> {
+  await boss.schedule(QUEUES.sweeper, "0 * * * *", {});
+  await boss.work(QUEUES.sweeper, async () => {
+    const count = await sweepExpiredWorkspaces();
+    if (count > 0) {
+      console.log(`[InactivitySweeper] Revoked and wiped ${count} expired workspaces.`);
     }
-  );
-
-  return new Worker<SweeperJobData>(
-    "subsplit-sweeper",
-    async () => {
-      const count = await sweepExpiredWorkspaces();
-      if (count > 0) {
-        console.log(`[InactivitySweeper] Revoked and wiped ${count} expired workspaces.`);
-      }
-      return { wipedCount: count };
-    },
-    {
-      connection: createRedisConnection(),
-      concurrency: 1,
-    }
-  );
+  });
 }

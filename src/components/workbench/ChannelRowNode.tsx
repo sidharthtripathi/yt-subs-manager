@@ -26,6 +26,7 @@ export function ChannelRowNode({
   const toggleChannel = useWorkbenchStore((s) => s.toggleChannel);
   const moveChannel = useWorkbenchStore((s) => s.moveChannel);
   const moveChannelToFolder = useWorkbenchStore((s) => s.moveChannelToFolder);
+  const defaultAction = useWorkbenchStore((s) => s.defaultAction);
   const toggleStagedMoveAction = useWorkbenchStore((s) => s.toggleStagedMoveAction);
 
   const onBoth = channel.ownedByA && channel.ownedByB;
@@ -64,6 +65,11 @@ export function ChannelRowNode({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="truncate text-sm font-medium text-slate-100">{channel.title}</span>
+              {channel.rssFailed && (
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                  Preview unavailable
+                </span>
+              )}
               {onBoth && (
                 <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
                   On both
@@ -97,7 +103,7 @@ export function ChannelRowNode({
               value={channel.effectiveFolderName}
               onChange={(e) => moveChannelToFolder(slot, channel.ytChannelId, e.target.value)}
               className="hidden max-w-[115px] rounded-md border border-slate-700 bg-slate-950 px-1.5 py-1 text-[11px] text-slate-300 sm:block"
-              title="Reassign folder locally before syncing"
+              title="Reassign folder. Saved on this workspace."
             >
               {availableFolders.map((folder) => (
                 <option key={folder} value={folder}>
@@ -129,13 +135,21 @@ export function ChannelRowNode({
               </button>
             </div>
           ) : (
-            canMoveAcrossAccounts && (
+            (canMoveAcrossAccounts || defaultAction === "UNSUBSCRIBE_ONLY") && (
               <button
                 type="button"
-                onClick={() => moveChannel(channel.ytChannelId, slot, otherSlot)}
+                onClick={() =>
+                  moveChannel(
+                    channel.ytChannelId,
+                    slot,
+                    defaultAction === "UNSUBSCRIBE_ONLY" ? slot : otherSlot
+                  )
+                }
                 className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
               >
-                {slot === "A" ? (
+                {defaultAction === "UNSUBSCRIBE_ONLY" ? (
+                  <>Remove</>
+                ) : slot === "A" ? (
                   <>
                     Move <ArrowRight className="h-3 w-3" />
                   </>

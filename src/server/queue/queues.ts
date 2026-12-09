@@ -1,57 +1,81 @@
-import { Queue } from "bullmq";
-import { createRedisConnection } from "@/server/queue/redis";
+import { getEnv } from "@/lib/env";
+import { prisma } from "@/server/db/prisma";
+import { getBoss, QUEUES } from "@/server/queue/boss";
 
-export interface IngestJobData {
+export interface IngestQueuePayload {
+  ingestJobId: string;
   workspaceId: string;
-  forceRefresh: boolean;
 }
 
-export interface MigrationJobData {
+export interface MigrationQueuePayload {
   jobId: string;
   workspaceId: string;
+  manual?: boolean;
 }
 
-export interface SweeperJobData {
-  triggeredAt: string;
+export interface NotifyPayload {
+  workspaceId: string;
+  kind: "COMPLETED" | "AUTH_EXPIRED" | "PAYMENT_RECEIPT";
 }
 
-const globalForQueues = globalThis as unknown as {
-  ingestQueue?: Queue<IngestJobData>;
-  migrationQueue?: Queue<MigrationJobData>;
-  sweeperQueue?: Queue<SweeperJobData>;
-};
+export async function enqueueIngest(payload: IngestQueuePayload): Promise<string | null> {
+  const boss = await getBoss();
+  return boss.send(QUEUES.ingest, payload, {
+    singletonKey: `ingest-${payload.workspaceId}`,
+    retryLimit: 2,
+  });
+}
 
-export function getIngestQueue(): Queue<IngestJobData> {
-  if (!globalForQueues.ingestQueue) {
-    globalForQueues.ingestQueue = new Queue<IngestJobData>("subsplit-ingest", {
-      connection: createRedisConnection(),
-    });
+export async function enqueueAiCategorize(payload: IngestQueuePayload): Promise<string | null> {
+  const boss = await getBoss();
+  return boss.send(QUEUES.aiCategorize, payload, {
+    singletonKey: `ai-${payload.workspaceId}`,
+    retryLimit: 1,
+  });
+}
+
+export async function enqueueMigration(
+  payload: MigrationQueuePayload,
+  options: { singletonKey: string; startAfter?: Date; priority?: number }
+): Promise<string | null> {
+  const boss = await getBoss();
+  return boss.send(QUEUES.migration, payload, {
+    singletonKey: options.singletonKey,
+    startAfter: options.startAfter,
+    priority: options.priority ?? 0,
+    retryLimit: 0,
+  });
+}
+
+export async function migrationPriority(workspaceId: string): Promise<number> {
+  const workspace = await prisma.workspace.findUnique({
+    where: { id: workspaceId },
+    select: { plan: true, passExpiresAt: true },
+  });
+  if (!workspace) return 0;
+  if (getEnv().AUTH_MODE === "byok" || workspace.plan === "BYOK") return 5;
+  if (
+    workspace.plan === "PASS" &&
+    workspace.passExpiresAt &&
+    workspace.passExpiresAt.getTime() > Date.now()
+  ) {
+    return 10;
   }
-  return globalForQueues.ingestQueue;
+  return 0;
 }
 
-export function getMigrationQueue(): Queue<MigrationJobData> {
-  if (!globalForQueues.migrationQueue) {
-    globalForQueues.migrationQueue = new Queue<MigrationJobData>("subsplit-migration", {
-      connection: createRedisConnection(),
-    });
-  }
-  return globalForQueues.migrationQueue;
+export async function enqueueNotify(payload: NotifyPayload): Promise<void> {
+  const boss = await getBoss();
+  await boss.send(QUEUES.notify, payload, { retryLimit: 3 });
 }
 
-export function getSweeperQueue(): Queue<SweeperJobData> {
-  if (!globalForQueues.sweeperQueue) {
-    globalForQueues.sweeperQueue = new Queue<SweeperJobData>("subsplit-sweeper", {
-      connection: createRedisConnection(),
-    });
-  }
-  return globalForQueues.sweeperQueue;
+export async function enqueueTokenRevoke(token: string): Promise<void> {
+  const boss = await getBoss();
+  await boss.send(QUEUES.revoke, { token }, { retryLimit: 3, retryDelay: 30 });
 }
 
-export function ingestChannelKey(jobId: string): string {
-  return `sse:ingest:${jobId}`;
-}
-
-export function migrationChannelKey(jobId: string): string {
-  return `sse:migration:${jobId}`;
+export async function cancelBossJob(queue: string, jobId: string | null | undefined): Promise<void> {
+  if (!jobId) return;
+  const boss = await getBoss();
+  await boss.cancel(queue, jobId);
 }

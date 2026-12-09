@@ -33,6 +33,13 @@ export default function HomePage() {
               <ArrowRight className="h-4 w-4" />
             </Link>
           </div>
+          <p className="mt-6 text-sm text-slate-500">
+            <a className="underline" href="/privacy">Privacy</a>
+            {" · "}
+            <a className="underline" href="/terms">Terms</a>
+            {" · "}
+            <a className="underline" href="/youtube-api">YouTube API disclosure</a>
+          </p>
         </div>
 
         <div className="mt-16 grid gap-6 md:grid-cols-3">

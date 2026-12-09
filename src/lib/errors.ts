@@ -80,3 +80,29 @@ export class UnrecoverableYouTubeError extends AppError {
     super(message, "YOUTUBE_UNRECOVERABLE", 400);
   }
 }
+
+export class ConflictError extends AppError {
+  constructor(message = "A migration is already active for this workspace.") {
+    super(message, "CONFLICT", 409);
+  }
+}
+
+export class EntitlementError extends AppError {
+  constructor(message: string) {
+    super(message, "ENTITLEMENT_REQUIRED", 402);
+  }
+}
+
+export class ReconsentRequiredError extends AppError {
+  constructor(
+    message = "Multi-day auto-drip needs a refresh token. Reconnect the account and approve consent."
+  ) {
+    super(message, "RECONSENT_REQUIRED", 428);
+  }
+}
+
+export class AiProviderError extends AppError {
+  constructor(message: string) {
+    super(message, "AI_PROVIDER_ERROR", 502);
+  }
+}

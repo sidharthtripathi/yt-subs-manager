@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { getEnv, resolveAiModel, type AiProvider } from "@/lib/env";
+import { getEnv, resolveAiModel, resolveOpenAiApiKey } from "@/lib/env";
+import { AiProviderError } from "@/lib/errors";
 import { prisma } from "@/server/db/prisma";
 import {
   Pass1BatchOutputSchema,
@@ -246,7 +247,6 @@ export class CategorizerService {
   }
 
   private async callOpenAiCompatibleJson<T>(
-    provider: Extract<AiProvider, "openai" | "cloudflare">,
     model: string,
     systemPrompt: string,
     userContent: string,
@@ -254,13 +254,8 @@ export class CategorizerService {
     jsonSchema: Record<string, unknown>
   ): Promise<T> {
     const env = getEnv();
-    const baseUrl =
-      provider === "cloudflare"
-        ? `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/v1`
-        : (env.AI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, "");
-
-    const apiKey =
-      provider === "cloudflare" ? env.CLOUDFLARE_API_TOKEN : env.OPENAI_API_KEY;
+    const baseUrl = (env.AI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, "");
+    const apiKey = resolveOpenAiApiKey(env);
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -299,13 +294,11 @@ export class CategorizerService {
   }
 
   private async callOpenAiCompatiblePass1(
-    provider: Extract<AiProvider, "openai" | "cloudflare">,
     batch: ChannelClassificationInput[],
     model: string
   ): Promise<Pass1ChannelOutput[]> {
     const promptPayload = buildPass1PromptPayload(batch);
     const parsed = await this.callOpenAiCompatibleJson<{ items?: unknown }>(
-      provider,
       model,
       "You classify YouTube channels from recent video titles and descriptions. Output strict JSON only.",
       [
@@ -386,8 +379,8 @@ export class CategorizerService {
         let parsed: Pass1ChannelOutput[];
         if (provider === "gemini-decisions") {
           parsed = await this.callGeminiDecisionsPass1(batch, model);
-        } else if (provider === "openai" || provider === "cloudflare") {
-          parsed = await this.callOpenAiCompatiblePass1(provider, batch, model);
+        } else if (provider === "openai-compatible") {
+          parsed = await this.callOpenAiCompatiblePass1(batch, model);
         } else {
           parsed = await this.callGeminiPass1(batch, model);
         }
@@ -406,18 +399,9 @@ export class CategorizerService {
             },
           });
         }
-      } catch {
-        for (const ch of batch) {
-          if (!results.has(ch.ytChannelId)) {
-            results.set(ch.ytChannelId, {
-              ytChannelId: ch.ytChannelId,
-              rawCategory: "Uncategorized / Inactive",
-              subTags: [],
-              rationale: "Fallback classification due to AI timeout",
-              confidence: "low",
-            });
-          }
-        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "AI provider request failed";
+        throw new AiProviderError(message);
       }
 
       onBatchDone?.(Math.min(i + PASS1_BATCH_SIZE, toClassify.length), toClassify.length);
@@ -492,9 +476,8 @@ export class CategorizerService {
 
       let parsed: Array<{ rawCategory: string; folderName: string }>;
 
-      if (provider === "openai" || provider === "cloudflare") {
+      if (provider === "openai-compatible") {
         const res = await this.callOpenAiCompatibleJson<{ items?: unknown }>(
-          provider,
           model,
           "You consolidate YouTube channel categories into 6 to 15 clean folder names. Output strict JSON only.",
           instruction,
@@ -548,10 +531,9 @@ export class CategorizerService {
       for (const entry of parsed) {
         mapping.set(entry.rawCategory, entry.folderName);
       }
-    } catch {
-      for (const item of rawCategoryCounts) {
-        mapping.set(item.rawCategory, item.rawCategory);
-      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "AI provider request failed";
+      throw new AiProviderError(message);
     }
 
     for (const item of rawCategoryCounts) {

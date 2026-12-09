@@ -1,231 +1,301 @@
-import { Worker, type Job } from "bullmq";
+import type { IngestJob } from "@prisma/client";
 import { prisma } from "@/server/db/prisma";
-import { createRedisConnection, getRedis } from "@/server/queue/redis";
-import { ingestChannelKey, type IngestJobData } from "@/server/queue/queues";
+import { publishJobEvent } from "@/server/realtime/job-events";
 import { oauthService } from "@/server/services/oauth.service";
-import { youtubeService, type YouTubeSubscriptionItem } from "@/server/services/youtube.service";
+import { youtubeService } from "@/server/services/youtube.service";
 import { rssService } from "@/server/services/rss.service";
 import { categorizerService } from "@/server/services/categorizer.service";
-import { AccountRevokedError } from "@/lib/errors";
-import type { IngestProgressEvent, Slot } from "@/lib/schemas";
+import { AccountRevokedError, AiProviderError } from "@/lib/errors";
+import type { IngestProgressEvent } from "@/lib/schemas";
+import { QUEUES } from "@/server/queue/boss";
+import type { IngestQueuePayload } from "@/server/queue/queues";
 
-async function publishProgress(jobId: string, event: IngestProgressEvent): Promise<void> {
-  const redis = getRedis();
-  const payload = JSON.stringify(event);
-  await redis.set(`ingest_state:${jobId}`, payload, "EX", 3600);
-  await redis.publish(ingestChannelKey(jobId), payload);
+function resolvedFolder(manual: string | null, ai: string | null): string {
+  return manual ?? ai ?? "Uncategorized";
 }
 
-export async function processIngestJob(
-  jobId: string,
-  data: IngestJobData
-): Promise<{ totalChannels: number; folderCount: number }> {
-  const { workspaceId, forceRefresh } = data;
+async function publishIngest(job: IngestJob, event: IngestProgressEvent): Promise<void> {
+  await prisma.ingestJob.update({
+    where: { id: job.id },
+    data: {
+      message: event.message,
+      totalChannels: event.totalChannels ?? job.totalChannels,
+      processedChannels: event.processedChannels ?? job.processedChannels,
+      folderCount: event.folderCount ?? job.folderCount,
+      degradedReasons: event.degradedReasons ?? job.degradedReasons ?? [],
+      phase:
+        event.phase === "COMPLETED"
+          ? "DONE"
+          : event.phase === "RSS"
+            ? "RSS"
+            : event.phase === "AI_PASS_1" || event.phase === "AI_PASS_2" || event.phase === "SAVING"
+              ? "AI"
+              : "SUBSCRIPTIONS",
+      status: event.phase === "ERROR" ? "FAILED" : event.phase === "COMPLETED" ? "COMPLETED" : "RUNNING",
+    },
+  });
+  await publishJobEvent({ stream: "ingest", ...event });
+}
+
+export async function processRawIngest(ingestJobId: string): Promise<void> {
+  const job = await prisma.ingestJob.findUnique({ where: { id: ingestJobId } });
+  if (!job) return;
 
   const accounts = await prisma.accountConnection.findMany({
-    where: { workspaceId, status: "CONNECTED" },
+    where: { workspaceId: job.workspaceId, status: "CONNECTED" },
   });
-
   if (accounts.length === 0) {
-    await publishProgress(jobId, {
-      jobId,
+    await publishIngest(job, {
+      jobId: job.id,
       phase: "ERROR",
       message: "No connected YouTube accounts with initialized channels found.",
     });
-    return { totalChannels: 0, folderCount: 0 };
+    return;
   }
 
-  await publishProgress(jobId, {
-    jobId,
+  await publishIngest(job, {
+    jobId: job.id,
     phase: "SUBSCRIPTIONS",
     message: "Fetching subscriptions from connected YouTube accounts...",
   });
 
-  const subsBySlot = new Map<Slot, YouTubeSubscriptionItem[]>();
-
-  for (const acc of accounts) {
+  let total = 0;
+  for (const account of accounts) {
+    let items;
     try {
-      const accessToken = await oauthService.getValidAccessToken(acc.id);
-      const items = await youtubeService.listAllSubscriptions(accessToken);
-      subsBySlot.set(acc.slot, items);
+      const accessToken = await oauthService.getValidAccessToken(account.id);
+      items = await youtubeService.listAllSubscriptions(accessToken);
     } catch (err) {
       if (err instanceof AccountRevokedError) {
         await prisma.accountConnection.update({
-          where: { id: acc.id },
-          data: { status: "REVOKED" },
+          where: { id: account.id },
+          data: { status: "REVOKED", tokenStatus: "REVOKED" },
         });
       }
       throw err;
     }
-  }
 
-  const allSubItems: Array<{ slot: Slot; item: YouTubeSubscriptionItem }> = [];
-  for (const [slot, items] of subsBySlot.entries()) {
+    const seen = new Set<string>();
     for (const item of items) {
-      allSubItems.push({ slot, item });
+      seen.add(item.ytChannelId);
+      const existing = await prisma.workspaceSubscription.findUnique({
+        where: {
+          accountConnectionId_ytChannelId: {
+            accountConnectionId: account.id,
+            ytChannelId: item.ytChannelId,
+          },
+        },
+      });
+      const folderName = resolvedFolder(existing?.manualCategory ?? null, existing?.aiCategory ?? null);
+      await prisma.workspaceSubscription.upsert({
+        where: {
+          accountConnectionId_ytChannelId: {
+            accountConnectionId: account.id,
+            ytChannelId: item.ytChannelId,
+          },
+        },
+        create: {
+          workspaceId: job.workspaceId,
+          accountConnectionId: account.id,
+          slot: account.slot,
+          ytChannelId: item.ytChannelId,
+          ytSubscriptionId: item.ytSubscriptionId,
+          channelTitle: item.title,
+          channelAvatarUrl: item.avatarUrl,
+          folderName,
+        },
+        update: {
+          ytSubscriptionId: item.ytSubscriptionId,
+          channelTitle: item.title,
+          channelAvatarUrl: item.avatarUrl,
+          folderName,
+        },
+      });
     }
+
+    await prisma.workspaceSubscription.deleteMany({
+      where: {
+        accountConnectionId: account.id,
+        ytChannelId: { notIn: Array.from(seen) },
+      },
+    });
+    total += items.length;
   }
 
-  const uniqueChannels = new Map<
-    string,
-    { ytChannelId: string; title: string; avatarUrl: string | null; description: string }
-  >();
-  for (const { item } of allSubItems) {
-    if (!uniqueChannels.has(item.ytChannelId)) {
-      uniqueChannels.set(item.ytChannelId, {
-        ytChannelId: item.ytChannelId,
-        title: item.title,
-        avatarUrl: item.avatarUrl,
-        description: item.description,
+  await publishIngest(job, {
+    jobId: job.id,
+    phase: "COMPLETED",
+    message: `Imported ${total} subscriptions. Search and stage them now, or run Auto-Organize.`,
+    totalChannels: total,
+    processedChannels: total,
+  });
+}
+
+export async function processAiCategorize(ingestJobId: string): Promise<void> {
+  const job = await prisma.ingestJob.findUnique({ where: { id: ingestJobId } });
+  if (!job) return;
+  const degraded = new Set<string>(
+    Array.isArray(job.degradedReasons) ? (job.degradedReasons as string[]) : []
+  );
+
+  const subs = await prisma.workspaceSubscription.findMany({ where: { workspaceId: job.workspaceId } });
+  const unique = new Map<string, { ytChannelId: string; title: string; avatarUrl: string | null; description: string }>();
+  for (const sub of subs) {
+    if (!unique.has(sub.ytChannelId)) {
+      unique.set(sub.ytChannelId, {
+        ytChannelId: sub.ytChannelId,
+        title: sub.channelTitle,
+        avatarUrl: sub.channelAvatarUrl,
+        description: "",
       });
     }
   }
 
-  const totalUnique = uniqueChannels.size;
-  await publishProgress(jobId, {
-    jobId,
+  await publishIngest(job, {
+    jobId: job.id,
     phase: "RSS",
-    message: `Fetched ${totalUnique} unique channels. Reading recent uploads via RSS (0 API quota)...`,
-    totalChannels: totalUnique,
+    message: `Reading public RSS feeds for ${unique.size} channels...`,
+    totalChannels: unique.size,
     processedChannels: 0,
   });
 
-  const cacheStatusMap = await rssService.ensureChannelsCached(
-    Array.from(uniqueChannels.values()),
-    {
-      forceRefresh,
-      onProgress: (processed, total) => {
-        void publishProgress(jobId, {
-          jobId,
-          phase: "RSS",
-          message: `Reading recent uploads (${processed}/${total} channels)...`,
-          totalChannels: total,
-          processedChannels: processed,
-        }).catch(() => undefined);
-      },
-    }
-  );
+  const cacheStatus = await rssService.ensureChannelsCached(Array.from(unique.values()), {
+    forceRefresh: job.forceRefresh,
+    onProgress: (processed, total) => {
+      void publishIngest(job, {
+        jobId: job.id,
+        phase: "RSS",
+        message: `Reading recent uploads (${processed}/${total} channels)...`,
+        totalChannels: total,
+        processedChannels: processed,
+      }).catch(() => undefined);
+    },
+  });
 
-  const uncachedForAi = Array.from(uniqueChannels.values())
-    .filter((ch) => cacheStatusMap.get(ch.ytChannelId)?.needsPass1)
+  const failedRss = await prisma.channelCache.count({
+    where: { ytChannelId: { in: Array.from(unique.keys()) }, rssStatus: "FAILED" },
+  });
+  if (failedRss > 0) {
+    degraded.add("RSS_PARTIAL_FAILURE");
+  }
+
+  const caches = await prisma.channelCache.findMany({
+    where: { ytChannelId: { in: Array.from(unique.keys()) } },
+  });
+  const cacheById = new Map(caches.map((row) => [row.ytChannelId, row]));
+
+  const needsAi = Array.from(unique.values())
+    .filter((ch) => cacheStatus.get(ch.ytChannelId)?.needsPass1)
     .map((ch) => ({
       ytChannelId: ch.ytChannelId,
       title: ch.title,
-      description: ch.description,
-      recentVideos: cacheStatusMap.get(ch.ytChannelId)?.videos ?? [],
+      description: cacheById.get(ch.ytChannelId)?.description ?? "",
+      recentVideos: cacheStatus.get(ch.ytChannelId)?.videos ?? [],
     }));
 
-  if (uncachedForAi.length > 0) {
-    await publishProgress(jobId, {
-      jobId,
-      phase: "AI_PASS_1",
-      message: `Analyzing recent uploads for ${uncachedForAi.length} channels with Gemini...`,
-      totalChannels: uncachedForAi.length,
-      processedChannels: 0,
-    });
-
-    await categorizerService.classifyPass1Uncached(uncachedForAi, (completed, total) => {
-      void publishProgress(jobId, {
-        jobId,
+  try {
+    if (needsAi.length > 0) {
+      await publishIngest(job, {
+        jobId: job.id,
         phase: "AI_PASS_1",
-        message: `Analyzed ${completed}/${total} channels...`,
-        totalChannels: total,
-        processedChannels: completed,
-      }).catch(() => undefined);
+        message: `Grouping ${needsAi.length} channels...`,
+        totalChannels: needsAi.length,
+        degradedReasons: Array.from(degraded),
+      });
+      await categorizerService.classifyPass1Uncached(needsAi);
+    }
+
+    const refreshed = await prisma.channelCache.findMany({
+      where: { ytChannelId: { in: Array.from(unique.keys()) } },
     });
-  }
+    const refreshedMap = new Map(refreshed.map((row) => [row.ytChannelId, row]));
+    const rawCounts = new Map<string, number>();
+    for (const id of unique.keys()) {
+      const raw = refreshedMap.get(id)?.rawCategory || "Uncategorized";
+      rawCounts.set(raw, (rawCounts.get(raw) ?? 0) + 1);
+    }
 
-  const channelCaches = await prisma.channelCache.findMany({
-    where: { ytChannelId: { in: Array.from(uniqueChannels.keys()) } },
-  });
-  const cacheById = new Map(channelCaches.map((c) => [c.ytChannelId, c]));
+    await publishIngest(job, {
+      jobId: job.id,
+      phase: "AI_PASS_2",
+      message: "Consolidating folder names...",
+      totalChannels: unique.size,
+      degradedReasons: Array.from(degraded),
+    });
+    const folderMap = await categorizerService.normalizeFoldersPass2(
+      Array.from(rawCounts.entries()).map(([rawCategory, channelCount]) => ({ rawCategory, channelCount }))
+    );
 
-  const rawCounts = new Map<string, number>();
-  for (const chId of uniqueChannels.keys()) {
-    const rawCat = cacheById.get(chId)?.rawCategory || "Uncategorized / Inactive";
-    rawCounts.set(rawCat, (rawCounts.get(rawCat) ?? 0) + 1);
-  }
-
-  await publishProgress(jobId, {
-    jobId,
-    phase: "AI_PASS_2",
-    message: "Organizing channels into clean, non-overlapping folders...",
-    totalChannels: totalUnique,
-  });
-
-  const folderMap = await categorizerService.normalizeFoldersPass2(
-    Array.from(rawCounts.entries()).map(([rawCategory, channelCount]) => ({
-      rawCategory,
-      channelCount,
-    }))
-  );
-
-  await publishProgress(jobId, {
-    jobId,
-    phase: "SAVING",
-    message: "Saving workspace folder tree...",
-    totalChannels: totalUnique,
-  });
-
-  await prisma.$transaction(async (tx) => {
-    await tx.workspaceSubscription.deleteMany({
-      where: { workspaceId },
+    await publishIngest(job, {
+      jobId: job.id,
+      phase: "SAVING",
+      message: "Saving folders...",
+      totalChannels: unique.size,
+      degradedReasons: Array.from(degraded),
     });
 
-    if (allSubItems.length > 0) {
-      await tx.workspaceSubscription.createMany({
-        data: allSubItems.map(({ slot, item }) => {
-          const cached = cacheById.get(item.ytChannelId);
-          const rawCat = cached?.rawCategory || "Uncategorized / Inactive";
-          const folderName = folderMap.get(rawCat) ?? rawCat;
-          return {
-            workspaceId,
-            slot,
-            ytChannelId: item.ytChannelId,
-            ytSubscriptionId: item.ytSubscriptionId,
-            channelTitle: item.title,
-            channelAvatarUrl: item.avatarUrl,
-            folderName,
-            aiRationale: cached?.aiRationale ?? null,
-            aiConfidence: cached?.aiConfidence ?? "low",
-          };
-        }),
+    for (const sub of subs) {
+      const cached = refreshedMap.get(sub.ytChannelId);
+      const raw = cached?.rawCategory || "Uncategorized";
+      const aiCategory = folderMap.get(raw) ?? raw;
+      await prisma.workspaceSubscription.update({
+        where: { id: sub.id },
+        data: {
+          aiCategory,
+          aiRationale: cached?.aiRationale ?? null,
+          aiConfidence: cached?.aiConfidence ?? null,
+          folderName: resolvedFolder(sub.manualCategory, aiCategory),
+        },
       });
     }
-  });
 
-  const distinctFolders = new Set(folderMap.values());
-  await publishProgress(jobId, {
-    jobId,
-    phase: "COMPLETED",
-    message: `Fetched ${totalUnique} channels → Grouped into ${distinctFolders.size} folders`,
-    totalChannels: totalUnique,
-    processedChannels: totalUnique,
-    folderCount: distinctFolders.size,
-  });
-
-  return { totalChannels: totalUnique, folderCount: distinctFolders.size };
+    await publishIngest(job, {
+      jobId: job.id,
+      phase: "COMPLETED",
+      message:
+        failedRss > 0
+          ? `Organized ${unique.size} channels. Previews unavailable for ${failedRss} channels — Retry.`
+          : `Organized ${unique.size} channels into ${new Set(folderMap.values()).size} folders.`,
+      totalChannels: unique.size,
+      processedChannels: unique.size,
+      folderCount: new Set(folderMap.values()).size,
+      degradedReasons: Array.from(degraded),
+    });
+  } catch (err) {
+    const code = err instanceof AiProviderError ? err.message : err instanceof Error ? err.message : "AI_PROVIDER_ERROR";
+    degraded.add(code);
+    await publishIngest(job, {
+      jobId: job.id,
+      phase: "COMPLETED",
+      message: "Auto-Organize could not finish. Channels stay usable in Raw Mode.",
+      totalChannels: unique.size,
+      degradedReasons: Array.from(degraded),
+    });
+  }
 }
 
-export function startIngestWorker(): Worker<IngestJobData> {
-  return new Worker<IngestJobData>(
-    "subsplit-ingest",
-    async (job: Job<IngestJobData>) => {
+export async function startIngestWorkers(boss: {
+  work: (name: string, options: { localConcurrency: number }, handler: (jobs: Array<{ data: IngestQueuePayload }>) => Promise<void>) => Promise<string>;
+}): Promise<void> {
+  await boss.work(QUEUES.ingest, { localConcurrency: 5 }, async (jobs) => {
+    for (const job of jobs) {
       try {
-        return await processIngestJob(String(job.id), job.data);
+        await processRawIngest(job.data.ingestJobId);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Ingest failed unexpectedly";
-        await publishProgress(String(job.id), {
-          jobId: String(job.id),
+        await publishJobEvent({
+          stream: "ingest",
+          jobId: job.data.ingestJobId,
           phase: "ERROR",
           message,
         }).catch(() => undefined);
         throw err;
       }
-    },
-    {
-      connection: createRedisConnection(),
-      concurrency: 5,
     }
-  );
+  });
+  await boss.work(QUEUES.aiCategorize, { localConcurrency: 2 }, async (jobs) => {
+    for (const job of jobs) {
+      await processAiCategorize(job.data.ingestJobId);
+    }
+  });
 }

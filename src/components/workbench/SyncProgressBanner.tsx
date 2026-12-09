@@ -14,8 +14,19 @@ export function SyncProgressBanner({ job, onResume, onCancel }: SyncProgressBann
   const pct =
     job.totalItems > 0 ? Math.round((job.completedItems / job.totalItems) * 100) : 0;
 
-  const isPaused =
-    job.status === "PAUSED_RATE_LIMIT" || job.status === "PAUSED_QUOTA";
+  const isPaused = job.status === "PAUSED_QUOTA" || job.status === "PAUSED_AUTH";
+  const pauseText =
+    job.pauseReason === "ACCOUNT_CAP"
+      ? `Moved ${job.completedItems} of ${job.totalItems} channels today. Next batch runs automatically at ${
+          job.resumeAfter ? new Date(job.resumeAfter).toLocaleString() : "the next open slot"
+        }. Bookmark your resume link or drop an email to be notified when done—you can close this tab.`
+      : job.pauseReason === "AUTH_EXPIRED" || job.status === "PAUSED_AUTH"
+        ? "Google authorization expired. Reconnect the same channel and the migration will continue."
+        : job.pauseReason === "PROJECT_QUOTA"
+          ? `Daily YouTube API quota is exhausted. Next batch runs automatically at ${
+              job.resumeAfter ? new Date(job.resumeAfter).toLocaleString() : "12:05am Pacific"
+            }.`
+          : job.pauseReason;
   const isDone = job.status === "COMPLETED";
   const isCancelled = job.status === "CANCELLED";
 
@@ -48,19 +59,14 @@ export function SyncProgressBanner({ job, onResume, onCancel }: SyncProgressBann
                 Processing: <span className="text-slate-200">{job.currentChannelTitle}</span>
               </p>
             )}
-            {job.pauseReason && (
-              <p className="mt-0.5 text-xs text-amber-300">
-                {job.pauseReason}
-                {job.resumeAfter
-                  ? ` (Resets after ${new Date(job.resumeAfter).toLocaleString()})`
-                  : ""}
-              </p>
+            {pauseText && (
+              <p className="mt-0.5 max-w-xl text-xs text-amber-300">{pauseText}</p>
             )}
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {isPaused && (
+          {job.status === "PAUSED_AUTH" && (
             <button
               type="button"
               onClick={() => onResume(job.jobId)}

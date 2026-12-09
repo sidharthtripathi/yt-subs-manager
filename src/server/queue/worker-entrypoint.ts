@@ -1,28 +1,43 @@
-import { startIngestWorker } from "@/server/workers/ingest.worker";
+import { getBoss, stopBoss, QUEUES } from "@/server/queue/boss";
+import { startIngestWorkers } from "@/server/workers/ingest.worker";
 import { startMigrationWorker } from "@/server/workers/migration.worker";
-import { startInactivitySweeperWorker } from "@/server/workers/inactivity-sweeper.worker";
+import { startInactivitySweeper } from "@/server/workers/inactivity-sweeper.worker";
+import { sendWorkspaceNotification } from "@/server/services/notify.service";
+import { oauthService } from "@/server/services/oauth.service";
+import { ensurePartialIndexes } from "@/server/db/schema-extras";
+import type { NotifyPayload } from "@/server/queue/queues";
 
 async function main() {
-  console.log("[SubSplit Worker] Starting BullMQ workers...");
+  console.log("[SubSplit Worker] Starting pg-boss workers...");
+  await ensurePartialIndexes();
+  const boss = await getBoss();
 
-  const ingestWorker = startIngestWorker();
-  const migrationWorker = startMigrationWorker();
-  const sweeperWorker = await startInactivitySweeperWorker();
+  await startIngestWorkers(boss);
+  await startMigrationWorker(boss);
+  await startInactivitySweeper(boss);
 
-  console.log("[SubSplit Worker] All workers active (ingest, migration, 72h-sweeper).");
+  await boss.work(QUEUES.notify, { localConcurrency: 2 }, async (jobs) => {
+    for (const job of jobs) {
+      await sendWorkspaceNotification(job.data as NotifyPayload);
+    }
+  });
+
+  await boss.work(QUEUES.revoke, { localConcurrency: 2 }, async (jobs) => {
+    for (const job of jobs) {
+      const token = (job.data as { token?: string }).token;
+      if (token) await oauthService.revokeGoogleToken(token);
+    }
+  });
+
+  console.log("[SubSplit Worker] ingest, ai-categorize, migration, notify, sweeper active.");
 
   const shutdown = async () => {
-    console.log("[SubSplit Worker] Shutting down gracefully...");
-    await Promise.all([
-      ingestWorker.close(),
-      migrationWorker.close(),
-      sweeperWorker.close(),
-    ]);
+    console.log("[SubSplit Worker] Shutting down...");
+    await stopBoss();
     process.exit(0);
   };
-
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
 }
 
 main().catch((err) => {

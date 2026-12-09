@@ -5,7 +5,7 @@ export interface StagedMove {
   ytChannelId: string;
   fromSlot: Slot;
   toSlot: Slot;
-  action: "MOVE" | "COPY_ONLY";
+  action: "MOVE" | "COPY_ONLY" | "UNSUBSCRIBE_ONLY";
 }
 
 export interface WorkbenchChannelView extends ChannelNodeDTO {
@@ -21,12 +21,12 @@ interface WorkbenchState {
   expandedFolders: Record<string, boolean>; // Keyed by `${slot}:${folderName}`
   expandedChannels: Record<string, boolean>; // Keyed by `${slot}:${ytChannelId}`
   videoVisibleCount: Record<string, number>; // Default 3; increments by 6 up to 15
-  defaultAction: "MOVE" | "COPY_ONLY";
+  defaultAction: "MOVE" | "COPY_ONLY" | "UNSUBSCRIBE_ONLY";
   searchQuery: string;
 
   setChannels: (list: ChannelNodeDTO[]) => void;
   setSearchQuery: (query: string) => void;
-  setDefaultAction: (action: "MOVE" | "COPY_ONLY") => void;
+  setDefaultAction: (action: "MOVE" | "COPY_ONLY" | "UNSUBSCRIBE_ONLY") => void;
   toggleFolder: (slot: Slot, folderName: string) => void;
   toggleChannel: (slot: Slot, ytChannelId: string) => void;
   showMoreVideos: (slot: Slot, ytChannelId: string) => void;
@@ -66,7 +66,7 @@ export function isChannelCurrentlyInSlot(
 
   const nativelyOwned = slot === "A" ? channel.ownedByA : channel.ownedByB;
 
-  if (movedOut?.action === "MOVE") {
+  if (movedOut?.action === "MOVE" || movedOut?.action === "UNSUBSCRIBE_ONLY") {
     return false;
   }
   if (movedIn) {
@@ -131,12 +131,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   moveChannel: (ytChannelId, fromSlot, toSlot, actionOverride) => {
-    if (fromSlot === toSlot) return;
     const state = get();
     const action = actionOverride ?? state.defaultAction;
+    const destination = action === "UNSUBSCRIBE_ONLY" ? fromSlot : toSlot;
+    if (fromSlot === destination && action !== "UNSUBSCRIBE_ONLY") return;
 
     // If this channel was staged in the reverse direction (toSlot -> fromSlot), undo that staged move first
-    const reverseKey = `${toSlot}:${ytChannelId}`;
+    const reverseKey = `${destination}:${ytChannelId}`;
     if (state.stagedMoves[reverseKey]) {
       const nextMoves = { ...state.stagedMoves };
       delete nextMoves[reverseKey];
@@ -153,15 +154,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({
       stagedMoves: {
         ...state.stagedMoves,
-        [key]: { ytChannelId, fromSlot, toSlot, action },
+        [key]: { ytChannelId, fromSlot, toSlot: destination, action },
       },
     });
   },
 
   moveFolder: (folderName, fromSlot, toSlot, actionOverride) => {
-    if (fromSlot === toSlot) return;
     const state = get();
     const action = actionOverride ?? state.defaultAction;
+    const destination = action === "UNSUBSCRIBE_ONLY" ? fromSlot : toSlot;
+    if (fromSlot === destination && action !== "UNSUBSCRIBE_ONLY") return;
     const nextMoves = { ...state.stagedMoves };
 
     for (const ch of Object.values(state.channels)) {
@@ -169,7 +171,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const effectiveFolder = getEffectiveFolder(ch, fromSlot, state.folderOverrides);
       if (effectiveFolder !== folderName) continue;
 
-      const reverseKey = `${toSlot}:${ch.ytChannelId}`;
+      const reverseKey = `${destination}:${ch.ytChannelId}`;
       if (nextMoves[reverseKey]) {
         delete nextMoves[reverseKey];
         continue;
@@ -181,7 +183,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       nextMoves[`${fromSlot}:${ch.ytChannelId}`] = {
         ytChannelId: ch.ytChannelId,
         fromSlot,
-        toSlot,
+        toSlot: destination,
         action,
       };
     }
@@ -197,7 +199,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ...state.folderOverrides,
         [`${slot}:${ytChannelId}`]: trimmed,
       },
+      channels: {
+        ...state.channels,
+        [ytChannelId]: state.channels[ytChannelId]
+          ? { ...state.channels[ytChannelId], folderName: trimmed }
+          : state.channels[ytChannelId],
+      },
     }));
+    void fetch("/api/workspace/folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ slot, ytChannelId, folderName: trimmed }),
+    }).catch(() => undefined);
   },
 
   toggleStagedMoveAction: (fromSlot, ytChannelId) => {

@@ -7,18 +7,16 @@ import type { ChannelNodeDTO, VideoPreview } from "@/lib/schemas";
 export async function GET() {
   try {
     const workspace = await requireWorkspaceSession();
-
     const subs = await prisma.workspaceSubscription.findMany({
       where: { workspaceId: workspace.id },
       orderBy: [{ folderName: "asc" }, { channelTitle: "asc" }],
     });
 
-    const channelIds = Array.from(new Set(subs.map((s) => s.ytChannelId)));
+    const channelIds = Array.from(new Set(subs.map((sub) => sub.ytChannelId)));
     const caches = await prisma.channelCache.findMany({
       where: { ytChannelId: { in: channelIds } },
     });
-    const cacheById = new Map(caches.map((c) => [c.ytChannelId, c]));
-
+    const cacheById = new Map(caches.map((cache) => [cache.ytChannelId, cache]));
     const channelMap = new Map<string, ChannelNodeDTO>();
 
     for (const sub of subs) {
@@ -27,16 +25,19 @@ export async function GET() {
       const recentVideos = Array.isArray(cached?.recentVideosJson)
         ? (cached.recentVideosJson as unknown as VideoPreview[]).slice(0, 15)
         : [];
+      const folderName = sub.manualCategory ?? sub.aiCategory ?? sub.folderName ?? "Uncategorized";
+      const rssFailed = cached?.rssStatus === "FAILED";
 
       if (!existing) {
         channelMap.set(sub.ytChannelId, {
           ytChannelId: sub.ytChannelId,
           title: sub.channelTitle,
           avatarUrl: sub.channelAvatarUrl,
-          folderName: sub.folderName,
+          folderName,
           aiRationale: sub.aiRationale,
           aiConfidence: sub.aiConfidence,
           recentVideos,
+          rssFailed,
           ownedByA: sub.slot === "A",
           ownedByB: sub.slot === "B",
           ...(sub.slot === "A" ? { subIdA: sub.ytSubscriptionId } : {}),
@@ -50,11 +51,14 @@ export async function GET() {
           existing.ownedByB = true;
           existing.subIdB = sub.ytSubscriptionId;
         }
+        existing.rssFailed = existing.rssFailed || rssFailed;
       }
     }
 
+    const rssFailedCount = Array.from(channelMap.values()).filter((channel) => channel.rssFailed).length;
     return NextResponse.json({
       channels: Array.from(channelMap.values()),
+      rssFailedCount,
     });
   } catch (err) {
     return handleApiError(err);

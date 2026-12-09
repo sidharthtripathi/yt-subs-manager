@@ -8,6 +8,8 @@ interface DiffReviewModalProps {
   open: boolean;
   moves: StagedMove[];
   submitting: boolean;
+  plan?: string;
+  freeRemaining?: number;
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }
@@ -16,6 +18,8 @@ export function DiffReviewModal({
   open,
   moves,
   submitting,
+  plan = "FREE",
+  freeRemaining = 50,
   onClose,
   onConfirm,
 }: DiffReviewModalProps) {
@@ -24,12 +28,12 @@ export function DiffReviewModal({
   const aToB = moves.filter((m) => m.fromSlot === "A" && m.toSlot === "B");
   const bToA = moves.filter((m) => m.fromSlot === "B" && m.toSlot === "A");
   const copyCount = moves.filter((m) => m.action === "COPY_ONLY").length;
-  const moveCount = moves.length - copyCount;
-
-  const estimatedDays = Math.max(
-    1,
-    Math.ceil(Math.max(aToB.length, bToA.length) / 70)
-  );
+  const unsubscribeCount = moves.filter((m) => m.action === "UNSUBSCRIBE_ONLY").length;
+  const moveCount = moves.filter((m) => m.action === "MOVE").length;
+  const quotaUnits = moveCount * 100 + copyCount * 50 + unsubscribeCount * 50;
+  const insertCount = moveCount + copyCount;
+  const estimatedDays = Math.max(1, Math.ceil(insertCount / 70), Math.ceil(quotaUnits / 10000));
+  const fitsFree = plan === "PASS" || plan === "BYOK" || moves.length <= freeRemaining;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
@@ -54,10 +58,14 @@ export function DiffReviewModal({
             <span className="text-slate-300">Account B → Account A</span>
             <strong className="text-white">{bToA.length} channels</strong>
           </div>
-          <div className="border-t border-slate-800 pt-2.5 flex items-center justify-between text-xs text-slate-400">
-            <span>
-              {moveCount} Move (subscribe target, then unsubscribe source) · {copyCount} Copy Only
-            </span>
+          <div className="border-t border-slate-800 pt-2.5 space-y-1 text-xs text-slate-400">
+            <p>{moveCount} Move · {copyCount} Copy only · {unsubscribeCount} Unsubscribe</p>
+            <p>Estimated YouTube Data API quota: {quotaUnits} units · about {estimatedDays} {estimatedDays === 1 ? "day" : "days"} at the 70/day insert cap.</p>
+            <p className={fitsFree ? "text-emerald-300" : "text-amber-300"}>
+              {fitsFree
+                ? `Fits your ${plan === "FREE" ? "Free tier" : plan} (${freeRemaining} free channels left).`
+                : `Needs a Migration Pass. Free tier has ${freeRemaining} channels left and this batch has ${moves.length}.`}
+            </p>
           </div>
         </div>
 

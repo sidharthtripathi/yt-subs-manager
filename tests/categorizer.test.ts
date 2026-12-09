@@ -85,21 +85,10 @@ describe("Pluggable AI Categorizer & Environment Validation", () => {
     // Switching to OpenAI works without GEMINI_API_KEY
     setBaseEnv();
     resetEnvCacheForTests();
-    process.env.AI_PROVIDER = "openai";
-    process.env.OPENAI_API_KEY = "sk-test";
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.AI_API_KEY = "sk-test";
     const oaiEnv = getEnv();
-    expect(resolveAiModel(oaiEnv)).toBe("gpt-5-nano");
-
-    // Switching to Cloudflare requires account id + token
-    setBaseEnv();
-    resetEnvCacheForTests();
-    process.env.AI_PROVIDER = "cloudflare";
-    expect(() => getEnv()).toThrow(/CLOUDFLARE_API_TOKEN/);
-
-    process.env.CLOUDFLARE_ACCOUNT_ID = "cf_acc";
-    process.env.CLOUDFLARE_API_TOKEN = "cf_tok";
-    resetEnvCacheForTests();
-    expect(resolveAiModel(getEnv())).toBe("@cf/meta/llama-3.1-8b-instruct-fp8-fast");
+    expect(resolveAiModel(oaiEnv)).toBe("gpt-5.4-nano");
   });
 
   it("classifies via Gemini Flash-Lite (AI_PROVIDER=gemini)", async () => {
@@ -159,9 +148,9 @@ describe("Pluggable AI Categorizer & Environment Validation", () => {
     expect(mockGeminiGenerateContent).not.toHaveBeenCalled();
   });
 
-  it("classifies via OpenAI gpt-5-nano and Cloudflare Workers AI using json_schema", async () => {
-    process.env.AI_PROVIDER = "openai";
-    process.env.OPENAI_API_KEY = "sk-test";
+  it("classifies via an OpenAI-compatible gpt-5.4-nano endpoint using json_schema", async () => {
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.AI_API_KEY = "sk-test";
 
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -191,20 +180,6 @@ describe("Pluggable AI Categorizer & Environment Validation", () => {
     expect(oaiOut.get("UC_DEV")?.rawCategory).toBe("Coding & AI");
     expect(fetchMock).toHaveBeenCalledWith(
       "https://api.openai.com/v1/chat/completions",
-      expect.objectContaining({ method: "POST" })
-    );
-
-    // Now test Cloudflare Workers AI
-    setBaseEnv();
-    resetEnvCacheForTests();
-    process.env.AI_PROVIDER = "cloudflare";
-    process.env.CLOUDFLARE_ACCOUNT_ID = "acc_123";
-    process.env.CLOUDFLARE_API_TOKEN = "tok_123";
-
-    const cfOut = await categorizerService.classifyPass1Uncached(sampleChannels);
-    expect(cfOut.get("UC_DEV")?.rawCategory).toBe("Coding & AI");
-    expect(fetchMock).toHaveBeenLastCalledWith(
-      "https://api.cloudflare.com/client/v4/accounts/acc_123/ai/v1/chat/completions",
       expect.objectContaining({ method: "POST" })
     );
   });

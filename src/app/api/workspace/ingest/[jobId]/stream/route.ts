@@ -1,80 +1,35 @@
 import { NextRequest } from "next/server";
 import { requireWorkspaceSession } from "@/server/middleware/workspaceSession";
-import { createRedisConnection, getRedis } from "@/server/queue/redis";
-import { ingestChannelKey } from "@/server/queue/queues";
+import { prisma } from "@/server/db/prisma";
 import { handleApiError } from "@/server/middleware/apiError";
+import { ingestTerminal, sseResponse } from "@/server/realtime/sse";
 
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ jobId: string }> }
 ) {
   try {
-    await requireWorkspaceSession();
+    const workspace = await requireWorkspaceSession();
     const { jobId } = await context.params;
-    const channel = ingestChannelKey(jobId);
-
-    const subscriber = createRedisConnection();
-    const encoder = new TextEncoder();
-
-    const stream = new ReadableStream({
-      async start(controller) {
-        const send = (data: string) => {
-          controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-        };
-
-        const latest = await getRedis().get(`ingest_state:${jobId}`);
-        if (latest) {
-          send(latest);
-          const parsed = JSON.parse(latest) as { phase?: string };
-          if (parsed.phase === "COMPLETED" || parsed.phase === "ERROR") {
-            await subscriber.quit();
-            controller.close();
-            return;
-          }
+    const job = await prisma.ingestJob.findFirst({ where: { id: jobId, workspaceId: workspace.id } });
+    const initial = job
+      ? {
+          jobId: job.id,
+          phase: job.status === "COMPLETED" ? "COMPLETED" : job.status === "FAILED" ? "ERROR" : "SUBSCRIPTIONS",
+          message: job.message ?? "Working...",
+          totalChannels: job.totalChannels,
+          processedChannels: job.processedChannels,
+          folderCount: job.folderCount ?? undefined,
+          degradedReasons: Array.isArray(job.degradedReasons) ? job.degradedReasons : [],
         }
+      : { jobId, phase: "SUBSCRIPTIONS", message: "Queued for ingestion..." };
 
-        await subscriber.subscribe(channel);
-
-        const onMessage = (_ch: string, message: string) => {
-          send(message);
-          try {
-            const parsed = JSON.parse(message) as { phase?: string };
-            if (parsed.phase === "COMPLETED" || parsed.phase === "ERROR") {
-              void cleanup();
-            }
-          } catch {
-            // ignore malformed JSON
-          }
-        };
-
-        let closed = false;
-        const cleanup = async () => {
-          if (closed) return;
-          closed = true;
-          subscriber.off("message", onMessage);
-          await subscriber.unsubscribe(channel).catch(() => undefined);
-          await subscriber.quit().catch(() => undefined);
-          try {
-            controller.close();
-          } catch {
-            // already closed
-          }
-        };
-
-        subscriber.on("message", onMessage);
-        req.signal.addEventListener("abort", () => {
-          void cleanup();
-        });
-      },
-    });
-
-    return new Response(stream, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-      },
-    });
+    return sseResponse(
+      req,
+      initial,
+      (payload) => payload.jobId === jobId,
+      ingestTerminal
+    );
   } catch (err) {
     return handleApiError(err);
   }

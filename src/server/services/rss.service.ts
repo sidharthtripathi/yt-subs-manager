@@ -3,9 +3,14 @@ import pLimit from "p-limit";
 import { prisma } from "@/server/db/prisma";
 import type { VideoPreview } from "@/lib/schemas";
 
-const RSS_CONCURRENCY = 15;
+const RSS_CONCURRENCY = 10;
 const RSS_TIMEOUT_MS = 5000;
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const RSS_RETRY_MS = 15 * 60 * 1000;
+
+export type RssFetchResult =
+  | { ok: true; videos: VideoPreview[]; empty: boolean }
+  | { ok: false };
 const MAX_RSS_VIDEOS = 15;
 
 const xmlParser = new XMLParser({
@@ -60,7 +65,7 @@ export function parseYouTubeRssXml(xml: string): VideoPreview[] {
 }
 
 export class RssService {
-  async fetchChannelVideosFromRss(ytChannelId: string): Promise<VideoPreview[]> {
+  async fetchChannelVideosFromRss(ytChannelId: string): Promise<RssFetchResult> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), RSS_TIMEOUT_MS);
 
@@ -74,13 +79,14 @@ export class RssService {
       });
 
       if (!res.ok) {
-        return [];
+        return { ok: false };
       }
 
       const xml = await res.text();
-      return parseYouTubeRssXml(xml);
+      const videos = parseYouTubeRssXml(xml);
+      return { ok: true, videos, empty: videos.length === 0 };
     } catch {
-      return [];
+      return { ok: false };
     } finally {
       clearTimeout(timer);
     }
@@ -108,14 +114,9 @@ export class RssService {
     const channelIds = Array.from(uniqueChannels.keys());
     const freshCutoff = new Date(Date.now() - CACHE_TTL_MS);
 
-    const existingRows = options.forceRefresh
-      ? []
-      : await prisma.channelCache.findMany({
-          where: {
-            ytChannelId: { in: channelIds },
-            rssFetchedAt: { gte: freshCutoff },
-          },
-        });
+    const existingRows = await prisma.channelCache.findMany({
+      where: { ytChannelId: { in: channelIds } },
+    });
 
     const cachedMap = new Map(existingRows.map((row) => [row.ytChannelId, row]));
     const result = new Map<string, { videos: VideoPreview[]; needsPass1: boolean }>();
@@ -129,10 +130,20 @@ export class RssService {
 
     for (const ch of uniqueChannels.values()) {
       const cached = cachedMap.get(ch.ytChannelId);
-      if (cached) {
-        const videos = Array.isArray(cached.recentVideosJson)
-          ? (cached.recentVideosJson as unknown as VideoPreview[])
-          : [];
+      const videos = Array.isArray(cached?.recentVideosJson)
+        ? (cached.recentVideosJson as unknown as VideoPreview[])
+        : [];
+      const cooling =
+        cached?.rssStatus === "FAILED" &&
+        cached.rssNextRetryAt &&
+        cached.rssNextRetryAt.getTime() > Date.now() &&
+        !options.forceRefresh;
+      const freshOk =
+        cached &&
+        (cached.rssStatus === "OK" || cached.rssStatus === "EMPTY") &&
+        cached.rssFetchedAt >= freshCutoff &&
+        !options.forceRefresh;
+      if (cached && (freshOk || cooling)) {
         const hasFreshAi = Boolean(
           cached.rawCategory && cached.aiClassifiedAt && cached.aiClassifiedAt >= freshCutoff
         );
@@ -149,29 +160,64 @@ export class RssService {
     await Promise.all(
       misses.map((ch) =>
         limit(async () => {
-          const videos = await this.fetchChannelVideosFromRss(ch.ytChannelId);
+          const fetched = await this.fetchChannelVideosFromRss(ch.ytChannelId);
           const now = new Date();
 
-          await prisma.channelCache.upsert({
-            where: { ytChannelId: ch.ytChannelId },
-            create: {
-              ytChannelId: ch.ytChannelId,
-              title: ch.title,
-              avatarUrl: ch.avatarUrl,
-              description: ch.description.slice(0, 300),
-              recentVideosJson: videos,
-              rssFetchedAt: now,
-            },
-            update: {
-              title: ch.title,
-              avatarUrl: ch.avatarUrl,
-              description: ch.description.slice(0, 300),
-              recentVideosJson: videos,
-              rssFetchedAt: now,
-            },
-          });
-
-          result.set(ch.ytChannelId, { videos, needsPass1: true });
+          if (!fetched.ok) {
+            const retryAt = new Date(now.getTime() + RSS_RETRY_MS);
+            await prisma.channelCache.upsert({
+              where: { ytChannelId: ch.ytChannelId },
+              create: {
+                ytChannelId: ch.ytChannelId,
+                title: ch.title,
+                avatarUrl: ch.avatarUrl,
+                description: ch.description.slice(0, 300),
+                recentVideosJson: [],
+                rssFetchedAt: new Date(0),
+                rssStatus: "FAILED",
+                rssNextRetryAt: retryAt,
+              },
+              update: {
+                title: ch.title,
+                avatarUrl: ch.avatarUrl,
+                description: ch.description.slice(0, 300),
+                rssStatus: "FAILED",
+                rssNextRetryAt: retryAt,
+              },
+            });
+            const previous = cachedMap.get(ch.ytChannelId);
+            const previousVideos = Array.isArray(previous?.recentVideosJson)
+              ? (previous.recentVideosJson as unknown as VideoPreview[])
+              : [];
+            result.set(ch.ytChannelId, { videos: previousVideos, needsPass1: false, failed: true } as {
+              videos: VideoPreview[];
+              needsPass1: boolean;
+            });
+          } else {
+            await prisma.channelCache.upsert({
+              where: { ytChannelId: ch.ytChannelId },
+              create: {
+                ytChannelId: ch.ytChannelId,
+                title: ch.title,
+                avatarUrl: ch.avatarUrl,
+                description: ch.description.slice(0, 300),
+                recentVideosJson: fetched.videos,
+                rssFetchedAt: now,
+                rssStatus: fetched.empty ? "EMPTY" : "OK",
+                rssNextRetryAt: null,
+              },
+              update: {
+                title: ch.title,
+                avatarUrl: ch.avatarUrl,
+                description: ch.description.slice(0, 300),
+                recentVideosJson: fetched.videos,
+                rssFetchedAt: now,
+                rssStatus: fetched.empty ? "EMPTY" : "OK",
+                rssNextRetryAt: null,
+              },
+            });
+            result.set(ch.ytChannelId, { videos: fetched.videos, needsPass1: true });
+          }
           processed += 1;
           options.onProgress?.(processed, channelIds.length);
         })
