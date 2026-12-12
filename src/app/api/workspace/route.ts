@@ -55,10 +55,13 @@ export async function GET() {
       expiresAt: computeExpiresAt(workspace.lastActiveAt).toISOString(),
       hardExpiresAt: workspace.hardExpiresAt.toISOString(),
       magicResumeUrl: `${env.APP_URL}/r/${rawToken}`,
-      plan: env.AUTH_MODE === "byok" ? "BYOK" : workspace.plan,
-      passExpiresAt: workspace.passExpiresAt?.toISOString() ?? null,
-      freeChannelsUsed: workspace.freeChannelsUsed,
-      freeChannelLimit: env.FREE_CHANNEL_LIMIT,
+      billingEnabled: env.BILLING_ENABLED,
+      ...(env.BILLING_ENABLED ? {
+        plan: env.AUTH_MODE === "byok" ? "BYOK" : workspace.plan,
+        passExpiresAt: workspace.passExpiresAt?.toISOString() ?? null,
+        freeChannelsUsed: workspace.freeChannelsUsed,
+        freeChannelLimit: env.FREE_CHANNEL_LIMIT,
+      } : {}),
       authMode: env.AUTH_MODE,
       hasNotificationEmail: Boolean(workspace.notificationEmailEncrypted),
       degradedReasons: Array.isArray(latestIngest?.degradedReasons)

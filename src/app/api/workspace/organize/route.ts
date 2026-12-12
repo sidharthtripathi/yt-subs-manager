@@ -17,26 +17,28 @@ export async function POST() {
       throw new ValidationError("Connect a YouTube account before organizing.");
     }
 
-    const passActive =
-      workspace.plan === "PASS" &&
-      workspace.passExpiresAt &&
-      workspace.passExpiresAt.getTime() > Date.now();
-    const unlimited = env.AUTH_MODE === "byok" || workspace.plan === "BYOK" || passActive;
-    if (!unlimited) {
-      const blocked = accounts.find((account) =>
-        account.slot === "A" ? workspace.aiOrganizeCountA >= 1 : workspace.aiOrganizeCountB >= 1
-      );
-      if (blocked) {
-        throw new EntitlementError(
-          `The free tier includes one Auto-Organize pass for Account ${blocked.slot}. A Migration Pass unlocks unlimited re-organization.`
+    if (env.BILLING_ENABLED) {
+      const passActive =
+        workspace.plan === "PASS" &&
+        workspace.passExpiresAt &&
+        workspace.passExpiresAt.getTime() > Date.now();
+      const unlimited = env.AUTH_MODE === "byok" || workspace.plan === "BYOK" || passActive;
+      if (!unlimited) {
+        const blocked = accounts.find((account) =>
+          account.slot === "A" ? workspace.aiOrganizeCountA >= 1 : workspace.aiOrganizeCountB >= 1
         );
+        if (blocked) {
+          throw new EntitlementError(
+            `The free tier includes one Auto-Organize pass for Account ${blocked.slot}. A Migration Pass unlocks unlimited re-organization.`
+          );
+        }
       }
-    }
 
-    const data: { aiOrganizeCountA?: { increment: number }; aiOrganizeCountB?: { increment: number } } = {};
-    if (accounts.some((account) => account.slot === "A")) data.aiOrganizeCountA = { increment: 1 };
-    if (accounts.some((account) => account.slot === "B")) data.aiOrganizeCountB = { increment: 1 };
-    await prisma.workspace.update({ where: { id: workspace.id }, data });
+      const data: { aiOrganizeCountA?: { increment: number }; aiOrganizeCountB?: { increment: number } } = {};
+      if (accounts.some((account) => account.slot === "A")) data.aiOrganizeCountA = { increment: 1 };
+      if (accounts.some((account) => account.slot === "B")) data.aiOrganizeCountB = { increment: 1 };
+      await prisma.workspace.update({ where: { id: workspace.id }, data });
+    }
 
     const ingestJob = await prisma.ingestJob.create({
       data: {

@@ -56,6 +56,7 @@ function setBaseEnv() {
   delete process.env.AI_PROVIDER;
   delete process.env.AI_MODEL;
   delete process.env.AI_BASE_URL;
+  delete process.env.AI_API_KEY;
   delete process.env.GEMINI_API_KEY;
   delete process.env.GEMINI_MODEL;
   delete process.env.OPENAI_API_KEY;
@@ -146,6 +147,21 @@ describe("Pluggable AI Categorizer & Environment Validation", () => {
     const normalized = await categorizerService.normalizeFoldersPass2(manyTopics);
     expect(new Set(normalized.values()).size).toBeLessThanOrEqual(15);
     expect(mockGeminiGenerateContent).not.toHaveBeenCalled();
+  });
+
+  it("uses DeepSeek JSON mode and surfaces rate limits without logging response bodies", async () => {
+    process.env.AI_PROVIDER = "openai-compatible";
+    process.env.AI_BASE_URL = "https://api.deepseek.com";
+    process.env.AI_MODEL = "deepseek-flash";
+    process.env.AI_API_KEY = "test-only";
+    const request = vi.fn().mockResolvedValue({ ok: false, status: 429 });
+    globalThis.fetch = request;
+    await expect(categorizerService.classifyPass1Uncached(sampleChannels))
+      .rejects.toThrow("DeepSeek AI request failed (429)");
+    const body = JSON.parse(request.mock.calls[0][1].body);
+    expect(body.response_format).toEqual({ type: "json_object" });
+    expect(body.messages[0].content).toContain("rawCategory");
+    expect(body.model).toBe("deepseek-flash");
   });
 
   it("classifies via an OpenAI-compatible gpt-5.4-nano endpoint using json_schema", async () => {

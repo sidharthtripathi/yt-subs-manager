@@ -35,6 +35,7 @@ const envSchema = z
     YOUTUBE_DAILY_PROJECT_QUOTA: z.coerce.number().int().positive().default(10000),
     YOUTUBE_ACCOUNT_DAILY_INSERT_CAP: z.coerce.number().int().min(1).max(75).default(70),
     INACTIVITY_REVOKE_HOURS: z.coerce.number().positive().default(72),
+    BILLING_ENABLED: z.enum(["true", "false"]).default("false").transform((value) => value === "true"),
     FREE_CHANNEL_LIMIT: z.coerce.number().int().positive().default(50),
 
     AI_PROVIDER: AiProviderSchema.default("gemini"),

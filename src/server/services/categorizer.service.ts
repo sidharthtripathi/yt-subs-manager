@@ -256,6 +256,11 @@ export class CategorizerService {
     const env = getEnv();
     const baseUrl = (env.AI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/+$/, "");
     const apiKey = resolveOpenAiApiKey(env);
+    const deepSeek = new URL(baseUrl).origin === "https://api.deepseek.com";
+    const instructions = deepSeek
+      ? `${systemPrompt} Return {"items":[...]} matching this JSON schema exactly. Preserve every input ID and category key.
+${JSON.stringify(jsonSchema)}`
+      : systemPrompt;
 
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
@@ -267,10 +272,11 @@ export class CategorizerService {
         model,
         temperature: 0.1,
         messages: [
-          { role: "system", content: systemPrompt },
+          { role: "system", content: instructions },
           { role: "user", content: userContent },
         ],
-        response_format: {
+        ...(deepSeek && { thinking: { type: "disabled" } }),
+        response_format: deepSeek ? { type: "json_object" } : {
           type: "json_schema",
           json_schema: {
             name: schemaName,
@@ -282,14 +288,14 @@ export class CategorizerService {
     });
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`${provider} AI request failed (${res.status}): ${errText}`);
+      throw new Error(`${deepSeek ? "DeepSeek" : env.AI_PROVIDER} AI request failed (${res.status})`);
     }
 
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
-    const content = data.choices?.[0]?.message?.content ?? "{}";
+    const content = data.choices?.[0]?.message?.content;
+    if (!content?.trim()) throw new Error("AI provider returned an empty response");
     return JSON.parse(stripJsonFences(content)) as T;
   }
 
@@ -303,7 +309,7 @@ export class CategorizerService {
       "You classify YouTube channels from recent video titles and descriptions. Output strict JSON only.",
       [
         "Classify each YouTube channel based primarily on its recentVideos (fall back to channelBio only when recentVideos is empty).",
-        "If recentVideos is empty and bio is ambiguous, set rawCategory to 'Uncategorized / Inactive' and confidence to 'low'.",
+        "If recentVideos is empty, classify by the topic in channelBio and title. Only if neither identifies a topic, set rawCategory to 'Uncategorized / Inactive' and confidence to 'low'.",
         "Keep rationale under 15 words.",
         JSON.stringify(promptPayload),
       ].join("\n\n"),
@@ -332,7 +338,7 @@ export class CategorizerService {
       }
     );
 
-    return Pass1BatchOutputSchema.parse(parsed.items ?? []);
+    return Pass1BatchOutputSchema.parse(parsed.items);
   }
 
   async classifyPass1Uncached(
@@ -502,7 +508,7 @@ export class CategorizerService {
             additionalProperties: false,
           }
         );
-        parsed = Pass2MappingOutputSchema.parse(res.items ?? []);
+        parsed = Pass2MappingOutputSchema.parse(res.items);
       } else {
         const ai = this.getGeminiClient();
         const response = await ai.models.generateContent({

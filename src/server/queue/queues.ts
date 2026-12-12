@@ -2,6 +2,8 @@ import { getEnv } from "@/lib/env";
 import { prisma } from "@/server/db/prisma";
 import { getBoss, QUEUES } from "@/server/queue/boss";
 
+export { QUEUES };
+
 export interface IngestQueuePayload {
   ingestJobId: string;
   workspaceId: string;
@@ -48,6 +50,7 @@ export async function enqueueMigration(
 }
 
 export async function migrationPriority(workspaceId: string): Promise<number> {
+  if (!getEnv().BILLING_ENABLED) return 0;
   const workspace = await prisma.workspace.findUnique({
     where: { id: workspaceId },
     select: { plan: true, passExpiresAt: true },

@@ -34,31 +34,33 @@ export class MigrationService {
     await ensurePartialIndexes();
 
     const env = getEnv();
-    const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } });
-    const gate = canStartMigration({
-      authMode: env.AUTH_MODE,
-      plan: workspace.plan,
-      passExpiresAt: workspace.passExpiresAt,
-      freeChannelsUsed: workspace.freeChannelsUsed,
-      freeLimit: env.FREE_CHANNEL_LIMIT,
-      requested: moves.length,
-    });
-    if (!gate.ok) {
-      throw new EntitlementError(gate.message);
+    if (env.BILLING_ENABLED) {
+      const workspace = await prisma.workspace.findUniqueOrThrow({ where: { id: workspaceId } });
+      const gate = canStartMigration({
+        authMode: env.AUTH_MODE,
+        plan: workspace.plan,
+        passExpiresAt: workspace.passExpiresAt,
+        freeChannelsUsed: workspace.freeChannelsUsed,
+        freeLimit: env.FREE_CHANNEL_LIMIT,
+        requested: moves.length,
+      });
+      if (!gate.ok) {
+        throw new EntitlementError(gate.message);
+      }
     }
 
     const accounts = await prisma.accountConnection.findMany({ where: { workspaceId } });
     const accMap = new Map(accounts.map((account) => [account.slot, account]));
-    const needsTarget = moves.some((move) => move.action !== "UNSUBSCRIBE_ONLY");
-    const accA = accMap.get("A");
-    if (!accA || accA.status !== "CONNECTED" || !accA.ytChannelId) {
-      throw new ValidationError("Account A must be connected before migrating.");
+    const slotsUsed = new Set<Slot>();
+    for (const move of moves) {
+      slotsUsed.add(move.fromSlot);
+      if (move.action !== "UNSUBSCRIBE_ONLY") slotsUsed.add(move.toSlot);
     }
-    const accB = accMap.get("B");
-    if (needsTarget && (!accB || accB.status !== "CONNECTED" || !accB.ytChannelId)) {
-      throw new ValidationError(
-        "Both Account A and Account B must be connected before a copy or move."
-      );
+    for (const slot of slotsUsed) {
+      const account = accMap.get(slot);
+      if (account?.status !== "CONNECTED" || !account.ytChannelId) {
+        throw new ValidationError(`Account ${slot} must be connected before migrating.`);
+      }
     }
 
     const subs = await prisma.workspaceSubscription.findMany({ where: { workspaceId } });
@@ -104,11 +106,6 @@ export class MigrationService {
       env.YOUTUBE_DAILY_PROJECT_QUOTA
     );
 
-    const slotsUsed = new Set<Slot>();
-    for (const item of validatedItems) {
-      slotsUsed.add(item.sourceSlot);
-      if (item.action !== "UNSUBSCRIBE_ONLY") slotsUsed.add(item.targetSlot);
-    }
     const missingRefresh = [...slotsUsed].filter((slot) => {
       const account = accMap.get(slot);
       return !account?.encryptedRefreshToken || account.tokenStatus === "MISSING_REFRESH";

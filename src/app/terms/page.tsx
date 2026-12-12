@@ -7,12 +7,11 @@ export default function TermsPage() {
         unsubscribes the source channel only after the target subscription is verified on YouTube.
       </p>
       <p>
-        The free workspace can migrate 50 channels. A Migration Pass is a one-time 30-day entitlement for
-        that workspace, not a subscription. YouTube enforces its own quota and per-channel insert limits;
-        SubSplit pauses and resumes inside those limits.
+        YouTube enforces its own API quotas and account limits. SubSplit pauses migrations when
+        a limit is reached and resumes when quota is available.
       </p>
       <p>
-        Self-hosted BYOK instances use your Google Cloud project quota and skip the paid gate. You are
+        Self-hosted BYOK instances use your Google Cloud project quota. You are
         responsible for complying with the YouTube API Terms of Service.
       </p>
     </main>

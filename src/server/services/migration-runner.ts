@@ -571,7 +571,7 @@ async function finishItem(
     where: { id: itemId },
     data: { status, targetSubscriptionId, lastError: null },
   });
-  if (status === "COMPLETED") {
+  if (status === "COMPLETED" && getEnv().BILLING_ENABLED) {
     const workspace = await prisma.workspace.findUnique({
       where: { id: job.workspaceId },
       select: { plan: true },

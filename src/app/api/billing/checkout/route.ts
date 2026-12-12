@@ -6,6 +6,7 @@ import { ValidationError } from "@/lib/errors";
 import { handleApiError } from "@/server/middleware/apiError";
 
 export async function POST() {
+  if (!getEnv().BILLING_ENABLED) return new NextResponse(null, { status: 404 });
   try {
     if (getEnv().AUTH_MODE === "byok") {
       throw new ValidationError("This server is in BYOK mode and does not sell Migration Passes.");

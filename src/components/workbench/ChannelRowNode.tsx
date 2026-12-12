@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Copy, Undo2 } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, Copy, MinusCircle, Undo2 } from "lucide-react";
 import type { Slot } from "@/lib/schemas";
 import { useWorkbenchStore, type WorkbenchChannelView } from "@/stores/workbenchStore";
 import { VideoPreviewList } from "@/components/workbench/VideoPreviewList";
@@ -96,7 +96,7 @@ export function ChannelRowNode({
           </div>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex max-w-[55%] flex-wrap items-center justify-end gap-1.5">
           {availableFolders.length > 1 && (
             <select
               aria-label={`Change folder for ${channel.title}`}
@@ -126,7 +126,7 @@ export function ChannelRowNode({
               </button>
               <button
                 type="button"
-                onClick={() => moveChannel(channel.ytChannelId, slot, otherSlot)}
+                onClick={() => moveChannel(channel.ytChannelId, slot, otherSlot, "MOVE")}
                 title="Undo staged move"
                 className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
               >
@@ -135,31 +135,29 @@ export function ChannelRowNode({
               </button>
             </div>
           ) : (
-            (canMoveAcrossAccounts || defaultAction === "UNSUBSCRIBE_ONLY") && (
+            <>
+              {canMoveAcrossAccounts && defaultAction !== "UNSUBSCRIBE_ONLY" && (
+                <button
+                  type="button"
+                  onClick={() => moveChannel(channel.ytChannelId, slot, otherSlot)}
+                  className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                >
+                  {slot === "B" && <ArrowLeft className="h-3 w-3" />}
+                  {defaultAction === "COPY_ONLY" ? "Copy" : "Move"}
+                  {slot === "A" && <ArrowRight className="h-3 w-3" />}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() =>
-                  moveChannel(
-                    channel.ytChannelId,
-                    slot,
-                    defaultAction === "UNSUBSCRIBE_ONLY" ? slot : otherSlot
-                  )
-                }
-                className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/15 px-2.5 py-1 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                aria-label={`Unsubscribe from ${channel.title} on Account ${slot}`}
+                title="Stage for removal. Review and confirm before applying."
+                onClick={() => moveChannel(channel.ytChannelId, slot, slot, "UNSUBSCRIBE_ONLY")}
+                className="inline-flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
               >
-                {defaultAction === "UNSUBSCRIBE_ONLY" ? (
-                  <>Remove</>
-                ) : slot === "A" ? (
-                  <>
-                    Move <ArrowRight className="h-3 w-3" />
-                  </>
-                ) : (
-                  <>
-                    <ArrowLeft className="h-3 w-3" /> Move
-                  </>
-                )}
+                <MinusCircle className="h-3.5 w-3.5" />
+                Unsubscribe
               </button>
-            )
+            </>
           )}
         </div>
       </div>

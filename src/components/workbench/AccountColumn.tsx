@@ -47,11 +47,12 @@ export function AccountColumn({ slot, title, canMoveAcrossAccounts }: AccountCol
         }
       }
 
+      const incoming = stagedMoves[`${otherSlot}:${ch.ytChannelId}`];
       const view: WorkbenchChannelView = {
         ...ch,
         effectiveFolderName,
         stagedFromThisSlot: stagedMoves[`${slot}:${ch.ytChannelId}`],
-        stagedIntoThisSlot: stagedMoves[`${otherSlot}:${ch.ytChannelId}`],
+        stagedIntoThisSlot: incoming?.toSlot === slot ? incoming : undefined,
       };
 
       const bucket = folderBuckets.get(effectiveFolderName) ?? [];

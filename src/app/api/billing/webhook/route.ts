@@ -1,8 +1,10 @@
+import { getEnv } from "@/lib/env";
 import { NextRequest, NextResponse } from "next/server";
 import { grantMigrationPass, verifyGenericWebhook, verifyStripeWebhook } from "@/server/services/billing.service";
 import { enqueueNotify } from "@/server/queue/queues";
 
 export async function POST(req: NextRequest) {
+  if (!getEnv().BILLING_ENABLED) return new NextResponse(null, { status: 404 });
   const raw = await req.text();
   const generic = verifyGenericWebhook(raw, req.headers.get("x-subsplit-signature"));
   const stripe = verifyStripeWebhook(raw, req.headers.get("stripe-signature"));

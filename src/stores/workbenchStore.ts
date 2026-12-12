@@ -34,7 +34,7 @@ interface WorkbenchState {
     ytChannelId: string,
     fromSlot: Slot,
     toSlot: Slot,
-    action?: "MOVE" | "COPY_ONLY"
+    action?: StagedMove["action"]
   ) => void;
   moveFolder: (
     folderName: string,
@@ -69,7 +69,7 @@ export function isChannelCurrentlyInSlot(
   if (movedOut?.action === "MOVE" || movedOut?.action === "UNSUBSCRIBE_ONLY") {
     return false;
   }
-  if (movedIn) {
+  if (movedIn?.toSlot === slot) {
     return true;
   }
   return nativelyOwned;
@@ -138,7 +138,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     // If this channel was staged in the reverse direction (toSlot -> fromSlot), undo that staged move first
     const reverseKey = `${destination}:${ytChannelId}`;
-    if (state.stagedMoves[reverseKey]) {
+    if (state.stagedMoves[reverseKey]?.toSlot === fromSlot) {
       const nextMoves = { ...state.stagedMoves };
       delete nextMoves[reverseKey];
       set({ stagedMoves: nextMoves });
@@ -172,7 +172,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (effectiveFolder !== folderName) continue;
 
       const reverseKey = `${destination}:${ch.ytChannelId}`;
-      if (nextMoves[reverseKey]) {
+      if (nextMoves[reverseKey]?.toSlot === fromSlot && destination !== fromSlot) {
         delete nextMoves[reverseKey];
         continue;
       }

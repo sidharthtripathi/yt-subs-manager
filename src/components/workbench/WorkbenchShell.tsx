@@ -21,6 +21,8 @@ import type {
 import { useWorkbenchStore } from "@/stores/workbenchStore";
 import { TrustHeader } from "@/components/layout/TrustHeader";
 import { AccountConnectCard } from "@/components/layout/AccountConnectCard";
+import { PendingRemovals } from "./PendingRemovals";
+import { useWorkbenchDraft } from "./useWorkbenchDraft";
 import { AccountColumn } from "@/components/workbench/AccountColumn";
 import { DiffReviewModal } from "@/components/workbench/DiffReviewModal";
 import { SyncProgressBanner } from "@/components/workbench/SyncProgressBanner";
@@ -31,6 +33,7 @@ interface WorkspaceResponse {
   expiresAt: string;
   hardExpiresAt?: string;
   magicResumeUrl?: string;
+  billingEnabled?: boolean;
   plan?: "FREE" | "PASS" | "BYOK";
   freeChannelsUsed?: number;
   freeChannelLimit?: number;
@@ -76,17 +79,18 @@ export function WorkbenchShell() {
   const setDefaultAction = useWorkbenchStore((s) => s.setDefaultAction);
   const resetStagedChanges = useWorkbenchStore((s) => s.resetStagedChanges);
 
+  const { saved, loadChannels, clearDraft } = useWorkbenchDraft();
   const stagedList = Object.values(stagedMoves);
   const channelCount = Object.keys(channels).length;
 
-  const loadSubscriptions = useCallback(async () => {
+  const loadSubscriptions = useCallback(async (workspaceKey?: string) => {
     const res = await fetch("/api/workspace/subscriptions");
     if (res.ok) {
       const data = (await res.json()) as { channels: ChannelNodeDTO[]; rssFailedCount?: number };
-      setChannels(data.channels);
+      loadChannels(data.channels, workspaceKey);
       setRssFailedCount(data.rssFailedCount ?? 0);
     }
-  }, [setChannels]);
+  }, [loadChannels]);
 
   const loadWorkspace = useCallback(async () => {
     try {
@@ -108,7 +112,7 @@ export function WorkbenchShell() {
       }
 
       if (data.hasSubscriptions) {
-        await loadSubscriptions();
+        await loadSubscriptions(`subsplit:draft:${data.workspaceId}`);
       }
     } finally {
       setLoading(false);
@@ -332,6 +336,7 @@ export function WorkbenchShell() {
         expiresAt={workspace?.expiresAt}
         hasConnectedAccount={Boolean(workspace?.accountA || workspace?.accountB)}
         onWiped={() => {
+          clearDraft();
           setChannels([]);
           setMigrationJob(null);
           void loadWorkspace();
@@ -466,26 +471,33 @@ export function WorkbenchShell() {
               onClick={() => setReviewOpen(true)}
               disabled={
                 stagedList.length === 0 ||
-                (defaultAction !== "UNSUBSCRIBE_ONLY" && !canMoveAcrossAccounts && stagedList.some((m) => m.action !== "UNSUBSCRIBE_ONLY"))
+                (!canMoveAcrossAccounts && stagedList.some((m) => m.action !== "UNSUBSCRIBE_ONLY"))
               }
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              Review Migration ({stagedList.length})
+              Review changes ({stagedList.length})
             </button>
           </div>
         </div>
 
-        {/* Live Ingest Progress */}
+        <PendingRemovals saved={saved} />
+        {stagedList.length > 0 && !saved && (
+          <p role="status" className="text-sm text-amber-300">
+            Draft not saved yet. Keep this tab open and avoid refreshing.
+          </p>
+        )}
+
         {workspace?.magicResumeUrl && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-xs text-slate-300">
             <div className="min-w-0">
               <p className="font-semibold text-slate-100">Magic resume link</p>
               <p className="truncate text-slate-400">{workspace.magicResumeUrl}</p>
               <p className="mt-1 text-slate-500">
-                Plan {workspace.plan ?? "FREE"} · {workspace.freeChannelsUsed ?? 0}/
-                {workspace.freeChannelLimit ?? 50} free channels used
+                {workspace.billingEnabled && (
+                  <>Plan {workspace.plan} · {workspace.freeChannelsUsed}/{workspace.freeChannelLimit} free channels used · </>
+                )}
                 {workspace.hardExpiresAt
-                  ? ` · wiped by ${new Date(workspace.hardExpiresAt).toLocaleDateString()}`
+                  ? `Wiped by ${new Date(workspace.hardExpiresAt).toLocaleDateString()}`
                   : ""}
               </p>
             </div>
@@ -519,7 +531,7 @@ export function WorkbenchShell() {
                   Save
                 </button>
               </form>
-              {workspace.plan !== "BYOK" && workspace.authMode !== "byok" && (
+              {workspace.billingEnabled && workspace.plan !== "BYOK" && workspace.authMode !== "byok" && (
                 <button
                   type="button"
                   onClick={() =>
@@ -601,7 +613,7 @@ export function WorkbenchShell() {
         moves={stagedList}
         submitting={submittingMigration}
         plan={workspace?.plan}
-        freeRemaining={Math.max(0, (workspace?.freeChannelLimit ?? 50) - (workspace?.freeChannelsUsed ?? 0))}
+        freeRemaining={workspace?.billingEnabled ? Math.max(0, (workspace.freeChannelLimit ?? 50) - (workspace.freeChannelsUsed ?? 0)) : undefined}
         onClose={() => setReviewOpen(false)}
         onConfirm={handleConfirmMigration}
       />
